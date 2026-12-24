@@ -76,7 +76,7 @@ const cardinalPositions: SeatPosition[] = [
 export function positionsForCount(count: number): SeatPosition[] {
   const seats = Math.max(0, Math.min(8, Math.floor(count)));
   if (seats === 4) return cardinalPositions.map(position => [...position] as SeatPosition);
-  const radius = seats >= 7 ? 4.75 : seats >= 5 ? 4.2 : 3.6;
+  const radius = seats >= 7 ? 3.35 : seats >= 5 ? 3.7 : 3.25;
   return Array.from({ length: seats }, (_, i) => {
     const angle = -Math.PI / 2 + i * Math.PI * 2 / seats;
     const x = Math.cos(angle) * radius;

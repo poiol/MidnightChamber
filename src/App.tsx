@@ -9,7 +9,7 @@ import { ITEMS, ROUND_EVENTS, TALENTS, type ClientMessage, type Effect, type Log
 import { adventurer, inks, Kit, positions, positionsForCount, revolver } from "./voxels";
 
 const ROOM_KEY_PREFIX = "midnight-chamber:room:";
-const SHOWCASE_KEYS = ["Amiya", "Texas", "Exusiai", "Ch'en"]
+const SHOWCASE_KEYS = ["Amiya", "Texas", "Exusiai", "Ch'en", "Surtr", "Skadi", "Blaze", "Mudrock"]
   .map(name => characters.find(character => character.nameEn === name)?.key)
   .filter((key): key is string => Boolean(key));
 function GitHubMark() {
@@ -109,6 +109,7 @@ type CoinBody = {
   age: number;
   settledAt: number;
   bounces: number;
+  pileHeight: number;
   position: THREE.Vector3;
   velocity: THREE.Vector3;
   rotation: THREE.Vector3;
@@ -191,7 +192,7 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
     const tableOffsetZ = .82;
     scene.background = new THREE.Color(0x17191d); scene.fog = new THREE.Fog(0x17191d, 20, 40);
     const camera = new THREE.PerspectiveCamera(35, 1, .1, 100);
-    const cameraTarget = new THREE.Vector3(0, 1.7, 0);
+    const cameraTarget = new THREE.Vector3(0, 1.7, tableOffsetZ);
     const cameraAzimuth = .22;
     let cameraDistance = 17.8;
     let cameraHeight = 12.6;
@@ -199,7 +200,7 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
       camera.position.set(Math.sin(cameraAzimuth) * cameraDistance, cameraHeight, Math.cos(cameraAzimuth) * cameraDistance);
       camera.lookAt(cameraTarget);
     };
-    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" }); renderer.setPixelRatio(Math.min(devicePixelRatio, 1.8)); renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = .92; container.appendChild(renderer.domElement);
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" }); renderer.setPixelRatio(Math.min(devicePixelRatio, 1.8)); renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = .92; container.appendChild(renderer.domElement);
     const resize = () => {
       const w = container.clientWidth || innerWidth, h = container.clientHeight || innerHeight;
       const portrait = w / h < .82;
@@ -208,10 +209,10 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
       renderer.toneMappingExposure = portrait ? .96 : .92;
       renderer.setSize(w, h, false);
       camera.aspect = w / h;
-      camera.fov = narrowPortrait ? 46 : portrait ? 48 : 35;
-      cameraDistance = narrowPortrait ? 18.6 : portrait ? 18.2 : 17.8;
-      cameraHeight = narrowPortrait ? 13.9 : portrait ? 13.5 : 12.6;
-      cameraTarget.y = narrowPortrait ? 1.5 : 1.7;
+      camera.fov = narrowPortrait ? 58 : portrait ? 54 : 35;
+      cameraDistance = narrowPortrait ? 18.6 : portrait ? 18 : 17.8;
+      cameraHeight = narrowPortrait ? 13.8 : portrait ? 13.4 : 12.6;
+      cameraTarget.y = narrowPortrait ? 1.35 : portrait ? 1.45 : 1.7;
       const fog = scene.fog as THREE.Fog;
       fog.near = portrait ? 30 : 20;
       fog.far = portrait ? 56 : 40;
@@ -245,6 +246,14 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
     const mat = (color: number, rough = 1, metal = 0) => new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal });
     const cube = new THREE.BoxGeometry(1, 1, 1);
     const addBox = (pos: [number, number, number], scale: [number, number, number], color: number, parent: THREE.Object3D = scene, material?: THREE.Material) => { const mesh = new THREE.Mesh(cube, material ?? mat(color)); mesh.position.set(...pos); mesh.scale.set(...scale); mesh.castShadow = true; mesh.receiveShadow = true; parent.add(mesh); return mesh; };
+    const addCylinder = (pos: [number, number, number], radiusTop: number, radiusBottom: number, height: number, color: number, parent: THREE.Object3D = scene, material?: THREE.Material) => {
+      const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radiusTop, radiusBottom, height, 24), material ?? mat(color));
+      mesh.position.set(...pos);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      parent.add(mesh);
+      return mesh;
+    };
     addBox([0, -.55, 0], [18, .4, 17], 0x3a3538);
     addBox([0, -.32, 0], [10.4, .045, 10.4], 0x57363a);
     addBox([0, -.29, 0], [9.9, .025, 9.9], 0x68423f);
@@ -348,11 +357,31 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
     snow.visible = false;
     scene.add(snow);
     const table = new THREE.Group(); table.position.z = tableOffsetZ; scene.add(table);
-    addBox([0, .76, 0], [3.25, .65, 3.25], 0x53383a, table); addBox([0, .38, 0], [4.1, .18, 4.1], 0x493438, table);
-    addBox([0, 1.18, 0], [5.25, .34, 5.25], 0x593238, table);
-    addBox([0, 1.42, 0], [5, .2, 5], 0xb8773c, table);
-    addBox([0, 1.56, 0], [4.72, .12, 4.72], 0x25766e, table);
-    for (const angle of Array.from({ length: 8 }, (_, k) => k * Math.PI / 4)) addBox([Math.cos(angle) * 2.42, 1.64, Math.sin(angle) * 2.42], [.12, .12, .12], 0xf1c96f, table, mat(0xf1c96f, .3, .8));
+    addCylinder([0, .76, 0], 1.68, 1.95, .65, 0x53383a, table);
+    addCylinder([0, .38, 0], 2.08, 2.2, .18, 0x493438, table);
+    addCylinder([0, 1.18, 0], 2.75, 2.75, .34, 0x593238, table);
+    addCylinder([0, 1.42, 0], 2.63, 2.63, .2, 0xb8773c, table);
+    addCylinder([0, 1.56, 0], 2.47, 2.47, .12, 0x25766e, table);
+    const outerRing = new THREE.Mesh(new THREE.TorusGeometry(2.35, .075, 6, 32), mat(0xf1c96f, .3, .8));
+    outerRing.rotation.x = Math.PI / 2;
+    outerRing.position.y = 1.64;
+    outerRing.castShadow = true;
+    outerRing.receiveShadow = true;
+    table.add(outerRing);
+    addCylinder([0, 1.65, 0], .78, .78, .045, 0x241d22, table);
+    addCylinder([0, 1.69, 0], .61, .61, .025, 0xa92e37, table);
+    const rouletteInnerRing = new THREE.Mesh(new THREE.TorusGeometry(.61, .035, 5, 24), mat(0xf1c96f, .3, .8));
+    rouletteInnerRing.rotation.x = Math.PI / 2;
+    rouletteInnerRing.position.y = 1.71;
+    rouletteInnerRing.castShadow = true;
+    rouletteInnerRing.receiveShadow = true;
+    table.add(rouletteInnerRing);
+    for (let k = 0; k < 12; k++) {
+      const angle = k * Math.PI / 6;
+      const marker = addBox([Math.cos(angle) * .4, 1.715, Math.sin(angle) * .4], [.12, .025, .28], k % 2 ? 0x2a2024 : 0xe3c66e, table);
+      marker.rotation.y = -angle;
+    }
+    addCylinder([0, 1.735, 0], .16, .16, .05, 0xe3b75f, table, mat(0xe3b75f, .25, .75));
     const eyeGeometry = new THREE.BoxGeometry(.2, .035, .035);
     const eyeMaterial = new THREE.MeshBasicMaterial({ color: 0x211719, depthTest: false });
     const maximumSeats = positionsForCount(8);
@@ -419,14 +448,15 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
     sparkBurst.current = playSpark;
     const coinGeometry = new THREE.CylinderGeometry(.14, .14, .045, 10);
     const coinMaterial = new THREE.MeshStandardMaterial({ color: 0xd59a37, metalness: .78, roughness: .24, emissive: 0x3b2509, emissiveIntensity: .42 });
-    const coinMesh = new THREE.InstancedMesh(coinGeometry, coinMaterial, 96);
+    const coinMesh = new THREE.InstancedMesh(coinGeometry, coinMaterial, 320);
     coinMesh.frustumCulled = false;
     scene.add(coinMesh);
-    const coins: CoinBody[] = Array.from({ length: 96 }, () => ({
+    const coins: CoinBody[] = Array.from({ length: 320 }, () => ({
       active: false,
       age: 0,
       settledAt: 0,
       bounces: 0,
+      pileHeight: 0,
       position: new THREE.Vector3(),
       velocity: new THREE.Vector3(),
       rotation: new THREE.Vector3(),
@@ -444,6 +474,7 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
         coin.age = 0;
         coin.settledAt = 0;
         coin.bounces = 0;
+        coin.pileHeight = 0;
       });
       for (let i = 0; i < coins.length; i++) coinMesh.setMatrixAt(i, coinDummy.matrix);
       coinMesh.instanceMatrix.needsUpdate = true;
@@ -458,12 +489,15 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
       for (let i = 0; i < count; i++) {
         const body = coins.find(coin => !coin.active) ?? coins.reduce((oldest, coin) => coin.age > oldest.age ? coin : oldest);
         const angle = random() * Math.PI * 2;
+        const spread = count > 12 ? 1.2 : .82;
+        const offsetRadius = Math.sqrt(random()) * spread;
         const speed = 1.25 + random() * (count > 12 ? 2.9 : 1.7);
         body.active = true;
         body.age = 0;
         body.settledAt = 0;
         body.bounces = 0;
-        body.position.set(x + (random() - .5) * .42, 2.08 + random() * .36, z + tableOffsetZ + (random() - .5) * .42);
+        body.pileHeight = .1 + (1 - offsetRadius / spread) * (count > 12 ? .62 : .36) + random() * .12;
+        body.position.set(x + Math.cos(angle) * offsetRadius, 2.08 + random() * .36, z + tableOffsetZ + Math.sin(angle) * offsetRadius);
         body.velocity.set(Math.cos(angle) * speed, 2 + random() * (count > 12 ? 3.1 : 2.2), Math.sin(angle) * speed);
         body.rotation.set(random() * Math.PI, random() * Math.PI, random() * Math.PI);
         body.spin.set((random() - .5) * 13, (random() - .5) * 9, (random() - .5) * 13);
@@ -628,9 +662,9 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
         coin.velocity.y -= 9.8 * delta;
         coin.position.addScaledVector(coin.velocity, delta);
         coin.rotation.addScaledVector(coin.spin, delta);
-        const overTable = Math.abs(coin.position.x) < 2.62 && Math.abs(coin.position.z - tableOffsetZ) < 2.62;
+        const overTable = Math.hypot(coin.position.x, coin.position.z - tableOffsetZ) < 2.5;
         const onCarpet = Math.abs(coin.position.x) < 4.95 && Math.abs(coin.position.z) < 4.95;
-        const surface = overTable ? 1.65 : onCarpet ? -.25 : -.3225;
+        const surface = (overTable ? 1.65 : onCarpet ? -.25 : -.3225) + coin.pileHeight;
         if (coin.position.y < surface + .03 && coin.velocity.y < 0) {
           coin.position.y = surface + .03;
           const impact = Math.abs(coin.velocity.y);
@@ -650,7 +684,7 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
         }
         coinDummy.position.copy(coin.position);
         coinDummy.rotation.set(coin.rotation.x, coin.rotation.y, coin.rotation.z);
-        coinDummy.scale.setScalar(.88);
+        coinDummy.scale.setScalar(.92);
         coinDummy.updateMatrix();
         coinMesh.setMatrixAt(i, coinDummy.matrix);
         coinMatricesChanged = true;
@@ -821,7 +855,7 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
         actor.root.rotation.x = 0;
         actor.closedEyes.visible = true;
         if (actor.mixer) actor.mixer.timeScale = 0;
-        coinBurst.current(index, 26, hit?.id ?? `${player.id}:${room.round}`);
+        coinBurst.current(index, 72, hit?.id ?? `${player.id}:${room.round}`);
         sparkBurst.current(index, hit?.id ?? player.id);
         playSound("death");
       } else if (actor && player.health > 0) {
@@ -895,7 +929,7 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
         }
         const target = room?.players[index];
         if (effect.damage > 0 && target && target.health > 0) {
-          coinBurst.current(index, 7, entry.id);
+          coinBurst.current(index, 18, entry.id);
           playSound("damage");
         }
       }
@@ -1048,7 +1082,7 @@ function App() {
         <span className="home-divider">或输入房间码</span>
         <div className="join-box"><input aria-label="房间码" maxLength={6} value={code} placeholder="ROOM CODE" onChange={e => setCode(e.target.value.toUpperCase())} /><button className="secondary" disabled={busy} onClick={() => code.trim().toLowerCase() === "poipoi" ? create(true) : connect(code, guestName())}><ArrowRight size={16} />{code.trim().toLowerCase() === "poipoi" ? "测试对局" : "入席"}</button></div>
       </div>
-      <div className="home-footer"><a className="github-link" href="https://github.com/poiol" target="_blank" rel="noreferrer" title="打开 GitHub 主页" aria-label="打开 GitHub 主页"><GitHubMark /><span>GitHub</span></a><small>角色模型采用 <a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noreferrer">CC BY-NC 4.0</a> 非商业许可；本作是非官方同人，角色权利归原权利人。</small></div>
+      <div className="home-footer"><a className="github-link" href="https://github.com/poiol/MidnightChamber" target="_blank" rel="noreferrer" title="打开项目 GitHub 仓库" aria-label="打开项目 GitHub 仓库"><GitHubMark /><span>GitHub</span></a><small>角色模型采用 <a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noreferrer">CC BY-NC 4.0</a> 非商业许可；本作是非官方同人，角色权利归原权利人。</small></div>
     </section>}
     {room && <section className={`room-dock is-${room.phase}`}><div className="room-head"><div><span className="eyebrow"><Users size={13} />{spectator ? "观战席" : "PRIVATE TABLE"} / {room.players.length}/8</span><h2>{room.phase === "lobby" ? "等人入席" : room.phase === "talent" ? "选定你的天赋" : room.phase === "ended" ? "牌局散场" : `第 ${room.round} 轮 · ${event.name}`}</h2></div><div className="room-actions"><button className="ghost" onClick={copy}><Link2 size={14} />邀请</button><button className="ghost" onClick={leave}><X size={14} />离席</button></div></div>
     {room.phase === "lobby" && <><div className="seat-row">{room.players.map((p, i) => <div className="seat-pill" key={p.id}><span style={{ background: inks[i] }}>{p.name[0]}</span><div><b>{p.name}</b><small>{p.online ? "已入席" : "离线"}</small></div>{p.host && <i title="大厅房主"><Ghost size={12} /></i>}</div>)}{Array.from({ length: 8 - room.players.length }, (_, i) => <div className="seat-pill empty" key={i}><span>?</span><div><b>等待夜客</b><small>分享链接入席</small></div></div>)}</div><div className="lobby-footer"><span>{spectator ? "你正在观战" : online ? "实时连接中" : "重连中"}</span>{self?.host && <button className="start-button" disabled={room.players.length < 3 || room.players.some(p => !p.online)} onClick={() => send({ type: "start" })}><Zap size={16} />洗牌并发牌</button>}</div></>}

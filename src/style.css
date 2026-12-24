@@ -133,8 +133,8 @@ button:disabled { cursor: not-allowed; }
 .home-heading > strong { color: #eee0bf; font-size: 18px; font-weight: 800; }
 .eyebrow { display: inline-flex; align-items: center; gap: 6px; color: #c7a367; font-family: "Cascadia Mono", Consolas, monospace; font-size: 9px; font-weight: 700; }
 .home-controls { display: grid; grid-template-columns: minmax(130px, .85fr) auto auto minmax(220px, 1.2fr) auto; align-items: end; gap: 9px; }
-.home-footer { grid-column: 1 / -1; display: flex; align-items: center; justify-content: flex-end; gap: 14px; min-width: 0; margin-top: 1px; }
-.home-footer > small { color: #a7a394; font-size: 8px; line-height: 1.4; text-align: right; }
+.home-footer { grid-column: 1 / -1; display: flex; align-items: center; justify-content: center; gap: 14px; min-width: 0; margin-top: 1px; }
+.home-footer > small { color: #a7a394; font-size: 8px; line-height: 1.4; text-align: left; }
 .home-footer > small a { color: #d1b779; text-decoration: underline; text-underline-offset: 2px; }
 .github-link { display: inline-flex; align-items: center; gap: 5px; color: #b9cfbc; font-size: 9px; font-weight: 700; text-decoration: none; }
 .github-link:hover { color: #f0d28c; }
