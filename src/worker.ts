@@ -41,6 +41,7 @@ interface Seat {
   redirect: boolean;
   jammed: boolean;
   reverseNext: boolean;
+  mirrorReverseNext: boolean;
   pocketwatchArmed: boolean;
   attackedBy: string[];
   itemUses: number;
@@ -181,6 +182,7 @@ function makeSeat(input: {
     redirect: false,
     jammed: false,
     reverseNext: false,
+    mirrorReverseNext: false,
     pocketwatchArmed: false,
     attackedBy: [],
     itemUses: 0,
@@ -323,7 +325,6 @@ function activeEffects(seat: Seat): ActiveEffect[] {
   if (seat.redirect) addItem("redirect", "跳弹硬币", "下一次命中你的实弹会跳向其他存活玩家。", "control");
   if (seat.reverseNext) addItem("reverse", "逆命弹", "下一发子弹的弹种将反转。", "offense");
   if (seat.pocketwatchArmed) addItem("pocketwatch", "停摆怀表", "下一次受到致命伤害时，有 50% 概率保留 1 点耐久。", "defense");
-  if (seat.jammed) addItem("jammer", "干扰火花", "你的下一发实弹会变为空弹。", "control");
   if (seat.skipNextTurn) addItem("handcuffs", "手铐", "下次轮到行动时会跳过。", "control");
   if (seat.burstShotArmed) addItem("burst", "连发装置", "下次开火将追加一发。", "offense");
   if (seat.overchargeArmed) addItem("overcharge", "火药加码", "下一发实弹额外造成 1 点伤害。", "offense");
@@ -681,16 +682,25 @@ function chooseRandomOther(room: RoomState, excludedId: string): Seat | undefine
   return options[0];
 }
 
+function focusCount(seat: Seat): number {
+  // An in-progress room saved before the rule change can include a self-shot.
+  return seat.attackedBy.filter((id) => id !== seat.id).length;
+}
+
 function resolveHit(room: RoomState, attacker: Seat, initialTarget: Seat): string {
   const bullet = attacker.chambers[attacker.chamberIndex];
   if (bullet === undefined) throw new Error("弹匣已空，请重新装弹。");
   attacker.chamberIndex += 1;
   attacker.peek = null;
   let live = bullet;
-  if (attacker.reverseNext) {
+  if (attacker.reverseNext || attacker.mirrorReverseNext) {
+    const source = attacker.mirrorReverseNext
+      ? attacker.reverseNext ? "镜面护符和逆命弹" : "镜面护符"
+      : "逆命弹";
     live = !live;
     attacker.reverseNext = false;
-    addLog(room, `${attacker.name} 的下一发弹种被逆命弹反转。`, "item");
+    attacker.mirrorReverseNext = false;
+    addLog(room, `${source}把 ${attacker.name} 这发子弹反转成了${live ? "实弹" : "空弹"}。`, "item", { type: "use", target: publicId(attacker) });
   }
   if (room.eventId === "crosswind" && !attacker.crosswindChecked) {
     attacker.crosswindChecked = true;
@@ -707,7 +717,7 @@ function resolveHit(room: RoomState, attacker: Seat, initialTarget: Seat): strin
   if (attacker.jammed && live) {
     attacker.jammed = false;
     live = false;
-    addLog(room, `${attacker.name} 的干扰火花吞掉了这发实弹。`, "item");
+    addLog(room, `${attacker.name} 这发实弹被干扰火花变成了空弹。`, "item", { type: "use", target: publicId(attacker) });
   }
   if (attacker.blankNext) {
     attacker.blankNext = false;
@@ -743,9 +753,9 @@ function resolveHit(room: RoomState, attacker: Seat, initialTarget: Seat): strin
   const shot = (damage: number): LogEntry["fx"] => ({
     type: "shot", source: publicId(attacker), aim: publicId(initialTarget), target: publicId(target), live, damage,
   });
-  const newAttacker = !initialTarget.attackedBy.includes(attacker.id);
+  const newAttacker = attacker.id !== initialTarget.id && !initialTarget.attackedBy.includes(attacker.id);
   if (newAttacker) initialTarget.attackedBy.push(attacker.id);
-  const count = initialTarget.attackedBy.length;
+  const count = focusCount(initialTarget);
 
   if (newAttacker && (count === 2 || count === 3)) {
     addLog(room, `${initialTarget.name} 第 ${count} 次被不同玩家盯上，聚光灯效应触发。`, "event", { type: "focus", target: publicId(initialTarget) });
@@ -848,8 +858,9 @@ function resolveHit(room: RoomState, attacker: Seat, initialTarget: Seat): strin
 
   if (target.mirrorArmed) {
     target.mirrorArmed = false;
-    attacker.reverseNext = true;
-    addLog(room, `${target.name} 的镜面护符挡下实弹，并反转了 ${attacker.name} 的下一发弹种。`, "item", shot(0));
+    attacker.mirrorReverseNext = true;
+    addLog(room, `${target.name} 用防护道具挡下了这发实弹。`, "item", shot(0));
+    addPrivateLog(target, room, `镜面护符挡住了 ${attacker.name} 的实弹，下一枪会反转弹种。`);
     return "被防住";
   }
 
@@ -1078,8 +1089,7 @@ function publicRoom(room: RoomState): PublicRoom {
       bonusTalentId: room.phase === "talent" ? null : player.bonusTalentId,
       inventoryCount: player.items.length,
       shotsFired: player.chamberIndex,
-      attackedByCount: player.attackedBy.length,
-      jammed: player.jammed,
+      attackedByCount: focusCount(player),
     })),
     turnPlayerId: room.phase === "playing" ? alias(room.order[room.turnIndex]) : null,
     order: room.order.map(alias),
@@ -1117,7 +1127,6 @@ function privateState(room: RoomState, player: Seat): SelfState {
     bonusPeekUsed: player.freeInspectUsed,
     hasArmor: player.armor,
     hasRedirect: player.redirect,
-    jammed: player.jammed,
     activeEffects: activeEffects(player),
     privateLogs: player.privateLogs ?? [],
   };
@@ -1526,8 +1535,7 @@ export class GameRoom {
           if (input.itemId === "coin") player.redirect = true;
           if (input.itemId === "jammer") {
             target!.jammed = true;
-            publicText = `${player.name} 对 ${target!.name} 使用了干扰火花；其下一发实弹会变为空弹。`;
-            publicTarget = publicId(target!);
+            privateText = `你悄悄对 ${target!.name} 用了干扰火花。`;
           }
           if (input.itemId === "speedloader") {
             player.chambers = newCylinder();

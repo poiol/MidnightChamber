@@ -244,7 +244,7 @@ export const ITEMS: Item[] = [
     id: "jammer",
     name: "干扰火花",
     mark: "×",
-    description: "指定一名玩家；他下一发实弹会变为空弹。",
+    description: "暗中让一名对手的下一发实弹变为空弹，生效时才公开。",
   },
   {
     id: "speedloader",
@@ -370,7 +370,7 @@ export const ITEMS: Item[] = [
     id: "mirrorplate",
     name: "镜面护符",
     mark: "镜",
-    description: "抵挡下一发实弹，并反转攻击者的下一发弹种。",
+    description: "挡下下一发实弹，暗中反转攻击者的下一发子弹，开枪时才公开。",
   },
   {
     id: "contract",
@@ -513,7 +513,6 @@ export interface PrivatePlayer {
   inventoryCount: number;
   shotsFired: number;
   attackedByCount: number;
-  jammed: boolean;
 }
 
 export interface PublicRoom {
@@ -568,7 +567,6 @@ export interface SelfState {
   bonusPeekUsed: boolean;
   hasArmor: boolean;
   hasRedirect: boolean;
-  jammed: boolean;
   activeEffects: ActiveEffect[];
   privateLogs: LogEntry[];
 }

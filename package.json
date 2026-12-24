@@ -8,6 +8,7 @@
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
     "test:content": "node tests/content-data.mjs",
+    "test:combat": "node --test tests/combat.mjs",
     "test:local": "node tests/local-room.mjs",
     "models:prepare": "node scripts/prepare-models.mjs",
     "deploy": "npm run build && wrangler deploy",
