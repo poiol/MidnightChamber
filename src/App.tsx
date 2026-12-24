@@ -199,17 +199,19 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
       camera.position.set(Math.sin(cameraAzimuth) * cameraDistance, cameraHeight, Math.cos(cameraAzimuth) * cameraDistance);
       camera.lookAt(cameraTarget);
     };
-    const renderer = new THREE.WebGLRenderer({ antialias: false }); renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5)); renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = .92; container.appendChild(renderer.domElement);
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" }); renderer.setPixelRatio(Math.min(devicePixelRatio, 1.8)); renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = .92; container.appendChild(renderer.domElement);
     const resize = () => {
       const w = container.clientWidth || innerWidth, h = container.clientHeight || innerHeight;
       const portrait = w / h < .82;
-      renderer.setPixelRatio(Math.min(devicePixelRatio, portrait ? 1.2 : 1.5));
-      renderer.toneMappingExposure = portrait ? 1 : .92;
+      const narrowPortrait = w / h < .6;
+      renderer.setPixelRatio(Math.min(devicePixelRatio, narrowPortrait ? 2 : portrait ? 1.8 : 1.6));
+      renderer.toneMappingExposure = portrait ? .96 : .92;
       renderer.setSize(w, h, false);
       camera.aspect = w / h;
-      camera.fov = portrait ? 54 : 35;
-      cameraDistance = portrait ? 20 : 17.8;
-      cameraHeight = portrait ? 15.5 : 12.6;
+      camera.fov = narrowPortrait ? 46 : portrait ? 48 : 35;
+      cameraDistance = narrowPortrait ? 18.6 : portrait ? 18.2 : 17.8;
+      cameraHeight = narrowPortrait ? 13.9 : portrait ? 13.5 : 12.6;
+      cameraTarget.y = narrowPortrait ? 1.5 : 1.7;
       const fog = scene.fog as THREE.Fog;
       fog.near = portrait ? 30 : 20;
       fog.far = portrait ? 56 : 40;
@@ -351,15 +353,6 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
     addBox([0, 1.42, 0], [5, .2, 5], 0xb8773c, table);
     addBox([0, 1.56, 0], [4.72, .12, 4.72], 0x25766e, table);
     for (const angle of Array.from({ length: 8 }, (_, k) => k * Math.PI / 4)) addBox([Math.cos(angle) * 2.42, 1.64, Math.sin(angle) * 2.42], [.12, .12, .12], 0xf1c96f, table, mat(0xf1c96f, .3, .8));
-    positionsForCount(8).forEach(([seatX, seatZ, yaw], k) => {
-      const radius = Math.hypot(seatX, seatZ) || 1;
-      const x = seatX / radius * 1.72, z = seatZ / radius * 1.72;
-      const mat = addBox([x, 1.68, z], [.68, .06, .82], k % 2 ? 0xf2dfbd : 0xefe5cc, table);
-      mat.rotation.y = yaw;
-      const stripe = addBox([x, 1.72, z], [.16, .025, .62], [0xc85848, 0x3a6ab8, 0x3b8a62, 0xd18b32][k % 4], table);
-      stripe.rotation.y = yaw;
-    });
-    for (let k = 0; k < 5; k++) addBox([1.05 + (k % 2) * .22, 1.68 + Math.floor(k / 2) * .07, .58], [.34, .05, .34], [0xd14f46, 0x4bc1b3, 0xd4aa48][k % 3], table);
     const eyeGeometry = new THREE.BoxGeometry(.2, .035, .035);
     const eyeMaterial = new THREE.MeshBasicMaterial({ color: 0x211719, depthTest: false });
     const maximumSeats = positionsForCount(8);

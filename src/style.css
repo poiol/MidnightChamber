@@ -288,12 +288,12 @@ button:disabled { cursor: not-allowed; }
   .room-chip button { width: 24px; height: 24px; }
   .scene-title { display: none; }
   .scene-vignette { background: linear-gradient(180deg, rgba(12, 14, 13, .09), transparent 18%, transparent 79%, rgba(12, 14, 13, .08)); }
-  .event-banner { top: 51px; width: min(370px, calc(100% - 16px)); min-height: 72px; gap: 4px; padding: 8px 9px 9px; }
-  .event-banner.in-room { top: 51px; width: min(370px, calc(100% - 16px)); }
-  .event-kicker { gap: 5px; font-size: 8px; }
+  .event-banner { top: 58px; width: min(360px, calc(100% - 24px)); min-height: 0; max-height: 62px; gap: 2px; padding: 6px 9px 7px; }
+  .event-banner.in-room { top: 58px; width: min(360px, calc(100% - 24px)); min-height: 0; max-height: 62px; height: auto; }
+  .event-kicker { gap: 5px; font-size: 7px; line-height: 1; }
   .event-kicker svg { width: 12px; height: 12px; }
-  .event-banner strong { font-size: 16px; }
-  .event-banner small { font-size: 10px; line-height: 1.35; }
+  .event-banner strong { font-size: 14px; line-height: 1.1; }
+  .event-banner small { display: -webkit-box; overflow: hidden; font-size: 9px; line-height: 1.18; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
   .center-callout { top: 26%; width: min(370px, calc(100vw - 24px)); padding: 8px 10px 9px; }
   .center-callout > small { font-size: 8px; }
   .center-callout > strong { font-size: 17px; }
