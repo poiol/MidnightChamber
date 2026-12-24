@@ -171,13 +171,13 @@ const timeoutPulse = setInterval(() => send(spectator, { type: "timeout" }), 500
 try {
   send(spectator, { type: "timeout" });
   await waitUntil(peers[0], (message) =>
-    message.room?.phase === "ended" || message.room?.turnPlayerId !== idleTurnId || message.room?.deadlineAt !== idleDeadline,
+    message.room?.phase === "lobby" || message.room?.turnPlayerId !== idleTurnId || message.room?.deadlineAt !== idleDeadline,
   "idle turn auto-resolution", 5000);
 } finally {
   clearInterval(timeoutPulse);
 }
 assert.ok(
-  peers[0].latest.room.phase === "ended" ||
+  peers[0].latest.room.phase === "lobby" ||
   peers[0].latest.room.turnPlayerId !== idleTurnId ||
   peers[0].latest.room.deadlineAt !== idleDeadline,
   `an expired bot or offline turn can be resolved by a connected spectator (spectator reply: ${JSON.stringify(spectator.lastMessage)})`,

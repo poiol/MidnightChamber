@@ -1,6 +1,6 @@
 import {
   ArrowRight, Check, Copy, Crosshair, DoorOpen, Eye, Flame, Ghost,
-  Link2, LockKeyhole, RotateCw, ScrollText, Sparkles, Timer, Users, X, Zap,
+  Link2, LockKeyhole, RotateCw, ScrollText, Sparkles, Timer, UserX, Users, X, Zap,
 } from "lucide-react";
 import * as THREE from "three";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -9,6 +9,7 @@ import { ITEMS, ROUND_EVENTS, TALENTS, type ClientMessage, type Effect, type Log
 import { adventurer, inks, Kit, positions, positionsForCount, revolver } from "./voxels";
 
 const ROOM_KEY_PREFIX = "midnight-chamber:room:";
+const NICKNAME_KEY = "midnight-chamber:nickname";
 const SHOWCASE_KEYS = ["Amiya", "Texas", "Exusiai", "Ch'en", "Surtr", "Skadi", "Blaze", "Mudrock"]
   .map(name => characters.find(character => character.nameEn === name)?.key)
   .filter((key): key is string => Boolean(key));
@@ -18,7 +19,14 @@ function GitHubMark() {
   </svg>;
 }
 function token() { return [...crypto.getRandomValues(new Uint8Array(24))].map(b => b.toString(16).padStart(2, "0")).join(""); }
-function guestName() { return `夜客-${token().slice(0, 4).toUpperCase()}`; }
+function guestName() {
+  const saved = localStorage.getItem(NICKNAME_KEY)?.trim();
+  if (saved) return saved.replace(/\s+/g, " ").slice(0, 12);
+  const generated = `夜客-${token().slice(0, 4).toUpperCase()}`;
+  localStorage.setItem(NICKNAME_KEY, generated);
+  return generated;
+}
+function cleanNickname(value: string) { return value.trim().replace(/\s+/g, " ").slice(0, 12); }
 function roomFromUrl() { return new URLSearchParams(location.search).get("room")?.toUpperCase() ?? ""; }
 function roomToken(code: string) { return localStorage.getItem(`${ROOM_KEY_PREFIX}${code}`); }
 type SoundCue = "round" | "item" | "loot" | "live" | "blank" | "damage" | "death" | "coins";
@@ -158,7 +166,7 @@ type ItemRole = "offense" | "defense" | "healing" | "utility";
 function itemRole(itemId: string): ItemRole {
   if (["jammer", "mark", "swindle", "overcharge", "silverbullet", "burst"].includes(itemId)) return "offense";
   if (["plate", "coin", "smoke", "mirrorplate", "pocketwatch"].includes(itemId)) return "defense";
-  if (["patch", "tonic", "fatecoin", "wilddie", "highroller"].includes(itemId)) return "healing";
+  if (["patch", "tonic", "cigarette", "expiredmedicine", "fatecoin", "wilddie", "highroller"].includes(itemId)) return "healing";
   return "utility";
 }
 
@@ -1227,17 +1235,21 @@ function TavernScene({ room, self, logs, secondsLeft, onAim }: { room: PublicRoo
     </aside>}
     {room?.players.map((player, i) => {
       const character = characterByKey(player.characterKey);
-      const summary = character ? `${character.name} / ${character.nameEn}\n${character.usage}\n${character.desc}` : player.name;
+      const summary = character
+        ? `${character.name} / ${character.nameEn}${player.nickname ? `\n玩家昵称：${player.nickname}` : ""}\n${character.usage}\n${character.desc}`
+        : player.nickname;
+      const nicknameLabel = player.nickname && player.nickname !== player.name ? `玩家：${player.nickname}` : "";
+      const nicknameNote = nicknameLabel ? `${nicknameLabel} · ` : "";
       return <button key={player.id} ref={element => { if (element) tagNodes.current.set(player.id, element); else tagNodes.current.delete(player.id); }} className={`avatar-tag avatar-${i} ${player.id === room.turnPlayerId ? "is-turn" : ""} ${player.id === self?.id ? "is-self" : ""}`} onClick={() => { if (onAim(player.id)) setFocusedId(player.id); }} aria-label={`${player.name}，${summary}`} title={summary}>
         <i style={{ background: inks[i] }} />
-        <span><strong>{player.name}{player.id === self?.id && <em className="self-marker">你</em>}{player.id === room.turnPlayerId && room.phase === "playing" && <em className="turn-seconds">{secondsLeft}s</em>}</strong><small>{player.id === self?.id ? "你的角色 · " : ""}{player.health > 0 ? "♥".repeat(player.health) : "死亡"}</small></span>
+        <span><strong>{player.name}{player.id === self?.id && <em className="self-marker">你</em>}{player.id === room.turnPlayerId && room.phase === "playing" && <em className="turn-seconds">{secondsLeft}s</em>}</strong><small className={player.health > 0 ? "" : "is-dead"}>{player.id === self?.id ? "你的角色 · " : ""}{player.health > 0 ? `${nicknameNote}${"♥".repeat(player.health)}` : `死亡${nicknameLabel ? ` · ${nicknameLabel}` : ""}`}</small></span>
       </button>;
     })}
   </div>;
 }
 
 function App() {
-  const [code, setCode] = useState(roomFromUrl()), [room, setRoom] = useState<PublicRoom | null>(null), [self, setSelf] = useState<SelfState | null>(null), [spectator, setSpectator] = useState(false), [online, setOnline] = useState(false), [busy, setBusy] = useState(false), [toast, setToast] = useState<{ id: number; kind: "error" | "notice"; text: string } | null>(null), [aim, setAim] = useState(""), [targetItem, setTargetItem] = useState(""), [now, setNow] = useState(Date.now());
+  const [code, setCode] = useState(roomFromUrl()), [room, setRoom] = useState<PublicRoom | null>(null), [self, setSelf] = useState<SelfState | null>(null), [spectator, setSpectator] = useState(false), [online, setOnline] = useState(false), [busy, setBusy] = useState(false), [toast, setToast] = useState<{ id: number; kind: "error" | "notice"; text: string } | null>(null), [aim, setAim] = useState(""), [targetItem, setTargetItem] = useState(""), [nickname, setNickname] = useState(() => guestName()), [now, setNow] = useState(Date.now());
   const [logsOpen, setLogsOpen] = useState(() => typeof window !== "undefined" && window.innerWidth > 820);
   const socket = useRef<WebSocket | null>(null), reconnect = useRef(true), retry = useRef<number | null>(null);
   const toastId = useRef(0);
@@ -1248,7 +1260,7 @@ function App() {
   const showToast = useCallback((text: string, kind: "error" | "notice" = "notice") => {
     setToast({ id: ++toastId.current, kind, text });
   }, []);
-  const connect = useCallback((input: string, who: string, supplied?: string, fillBots = false) => { const roomCode = input.trim().toUpperCase(); if (!/^[A-HJ-NP-Z2-9]{6}$/.test(roomCode)) return showToast("房间码需要 6 位字母或数字", "error"); const t = supplied ?? roomToken(roomCode) ?? token(); localStorage.setItem(`${ROOM_KEY_PREFIX}${roomCode}`, t); setCode(roomCode); setBusy(true); setToast(null); reconnect.current = true; socket.current?.close(); const protocol = location.protocol === "https:" ? "wss:" : "ws:"; const ws = new WebSocket(`${protocol}//${location.host}/api/rooms/${roomCode}/ws?token=${t}&name=${encodeURIComponent(who)}`); socket.current = ws; ws.onopen = () => { setOnline(true); setBusy(false); history.replaceState({}, "", `/?room=${roomCode}`); if (fillBots) ws.send(JSON.stringify({ type: "start", fill: true } satisfies ClientMessage)); }; ws.onmessage = e => { const m = JSON.parse(e.data) as RoomMessage; if (m.type === "error") return showToast(m.message, "error"); setRoom(m.room); setSelf(m.self); setSpectator(m.isSpectator); }; ws.onclose = () => { setOnline(false); if (reconnect.current && socket.current === ws) { if (retry.current) clearTimeout(retry.current); retry.current = window.setTimeout(() => connect(roomCode, who, t), 1800); } }; ws.onerror = () => { setBusy(false); showToast("连接暂时中断", "error"); }; }, [showToast]);
+  const connect = useCallback((input: string, who: string, supplied?: string, fillBots = false) => { const roomCode = input.trim().toUpperCase(); if (!/^[A-HJ-NP-Z2-9]{6}$/.test(roomCode)) return showToast("房间码需要 6 位字母或数字", "error"); const t = supplied ?? roomToken(roomCode) ?? token(); localStorage.setItem(`${ROOM_KEY_PREFIX}${roomCode}`, t); setCode(roomCode); setBusy(true); setToast(null); reconnect.current = true; socket.current?.close(); const protocol = location.protocol === "https:" ? "wss:" : "ws:"; const ws = new WebSocket(`${protocol}//${location.host}/api/rooms/${roomCode}/ws?token=${t}&name=${encodeURIComponent(who)}`); socket.current = ws; ws.onopen = () => { setOnline(true); setBusy(false); history.replaceState({}, "", `/?room=${roomCode}`); if (fillBots) ws.send(JSON.stringify({ type: "start", fill: true } satisfies ClientMessage)); }; ws.onmessage = e => { const m = JSON.parse(e.data) as RoomMessage; if (m.type === "error") return showToast(m.message, "error"); if (m.type === "kicked") { reconnect.current = false; if (retry.current) clearTimeout(retry.current); showToast(m.message, "error"); socket.current = null; ws.close(1000, "kicked"); setRoom(null); setSelf(null); setSpectator(false); setOnline(false); setTargetItem(""); setAim(""); history.replaceState({}, "", "/"); return; } setRoom(m.room); setSelf(m.self); setSpectator(m.isSpectator); }; ws.onclose = () => { setOnline(false); if (reconnect.current && socket.current === ws) { if (retry.current) clearTimeout(retry.current); retry.current = window.setTimeout(() => connect(roomCode, who, t), 1800); } }; ws.onerror = () => { setBusy(false); showToast("连接暂时中断", "error"); }; }, [showToast]);
   useEffect(() => {
     if (!toast) return;
     const timeout = window.setTimeout(() => {
@@ -1258,10 +1270,18 @@ function App() {
   }, [toast]);
   useEffect(() => { const c = roomFromUrl(), t = roomToken(c); if (c && t) connect(c, guestName(), t); const id = window.setInterval(() => setNow(Date.now()), 350); return () => { clearInterval(id); reconnect.current = false; if (retry.current) clearTimeout(retry.current); socket.current?.close(); }; }, [connect]);
   const send = (message: ClientMessage) => { if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify(message)); };
+  const saveNickname = () => {
+    const next = cleanNickname(nickname);
+    if (!next) return showToast("昵称不能为空", "error");
+    localStorage.setItem(NICKNAME_KEY, next);
+    setNickname(next);
+    if (room?.phase === "lobby" && self && !spectator) send({ type: "rename", name: next });
+    showToast(room?.phase === "lobby" && self && !spectator ? "昵称已更新，房间里会同步显示。" : "昵称已记住，下次入席会沿用。");
+  };
   const create = async (fillBots = false) => { setBusy(true); const who = guestName(); try { const response = await fetch("/api/rooms", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: who }) }); const result = await response.json() as { code?: string; token?: string; error?: string }; if (!response.ok || !result.code || !result.token) throw new Error(result.error ?? "开桌失败"); connect(result.code, who, result.token, fillBots); } catch (e) { setBusy(false); showToast(e instanceof Error ? e.message : "开桌失败", "error"); } };
   const leave = () => { reconnect.current = false; send({ type: "leave" }); socket.current?.close(); socket.current = null; setRoom(null); setSelf(null); setOnline(false); setToast(null); setTargetItem(""); history.replaceState({}, "", "/"); };
   const copy = async () => { if (!room) return; try { await navigator.clipboard.writeText(`${location.origin}/?room=${room.code}`); showToast("邀请链接已复制"); } catch { showToast(`房间码 ${room.code}`); } };
-  const selected = room?.players.find(p => p.id === aim), current = room?.players.find(p => p.id === room.turnPlayerId), canAct = !!(room?.phase === "playing" && !room.talentDraftPlayerId && self && current?.id === self.id && !spectator), canUseItem = canAct && !!self && self.usedItemsThisRound < self.itemLimit, event = ROUND_EVENTS.find(e => e.id === room?.eventId) ?? ROUND_EVENTS[4], left = room?.deadlineAt ? Math.max(0, Math.ceil((room.deadlineAt - now) / 1000)) : 0;
+  const selected = room?.players.find(p => p.id === aim), current = room?.players.find(p => p.id === room.turnPlayerId), canAct = !!(room?.phase === "playing" && !room.talentDraftPlayerId && self && current?.id === self.id && !spectator), canUseItem = canAct && !!self && (self.unlimitedItemsThisRound || self.usedItemsThisRound < self.itemLimit), event = ROUND_EVENTS.find(e => e.id === room?.eventId) ?? ROUND_EVENTS[4], left = room?.deadlineAt ? Math.max(0, Math.ceil((room.deadlineAt - now) / 1000)) : 0;
   const jammer = targetItem === "jammer";
   const targetItemName = ITEMS.find(item => item.id === targetItem)?.name;
   const isBonusDraft = !!(room?.phase === "playing" && self && room.talentDraftPlayerId === self.id);
@@ -1269,6 +1289,7 @@ function App() {
   const canResolveTimeout = !!(room?.deadlineAt && left <= 0 && room &&
     (spectator || !!self) && (room.phase === "talent" || room.phase === "playing"));
   const visibleLogs = [...(room?.logs ?? []), ...(self?.privateLogs ?? [])].sort((a, b) => a.at - b.at);
+  const latestLogId = visibleLogs.at(-1)?.id;
   useEffect(() => {
     if (!canResolveTimeout || !room?.deadlineAt) return;
     const key = `${room.phase}:${room.round}:${room.turnPlayerId}:${room.talentDraftPlayerId}:${room.deadlineAt}`;
@@ -1283,13 +1304,16 @@ function App() {
   }, [canResolveTimeout, left, room?.deadlineAt, room?.phase, room?.round]);
   useEffect(() => {
     if (!logsOpen) return;
-    const frame = requestAnimationFrame(() => logList.current?.scrollTo({ top: logList.current.scrollHeight }));
+    const frame = requestAnimationFrame(() => logList.current?.scrollTo({ top: logList.current.scrollHeight, behavior: "auto" }));
+    return () => cancelAnimationFrame(frame);
+  }, [logsOpen, visibleLogs.length, latestLogId]);
+  useEffect(() => {
+    if (!logsOpen) return;
     const closeOnEscape = (event: KeyboardEvent) => {
       if (event.key === "Escape") setLogsOpen(false);
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => {
-      cancelAnimationFrame(frame);
       window.removeEventListener("keydown", closeOnEscape);
     };
   }, [logsOpen]);
@@ -1317,7 +1341,7 @@ function App() {
       <div className="home-footer"><a className="github-link" href="https://github.com/poiol/MidnightChamber" target="_blank" rel="noreferrer" title="打开项目 GitHub 仓库" aria-label="打开项目 GitHub 仓库"><GitHubMark /><span>GitHub</span></a><small>角色模型采用 <a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noreferrer">CC BY-NC 4.0</a> 非商业许可；本作是非官方同人，角色权利归原权利人。</small></div>
     </section>}
     {room && <section className={`room-dock is-${room.phase}`}><div className="room-head"><div><span className="eyebrow"><Users size={13} />{spectator ? "观战席" : "PRIVATE TABLE"} / {room.players.length}/8</span><h2>{room.phase === "lobby" ? "等人入席" : room.phase === "talent" ? "选定你的天赋" : room.phase === "ended" ? "牌局散场" : `第 ${room.round} 轮 · ${event.name}`}</h2></div><div className="room-actions"><button className="ghost" onClick={copy}><Link2 size={14} />邀请</button><button className="ghost" onClick={leave}><X size={14} />离席</button></div></div>
-    {room.phase === "lobby" && <><div className="seat-row">{room.players.map((p, i) => <div className="seat-pill" key={p.id}><span style={{ background: inks[i] }}>{p.name[0]}</span><div><b>{p.name}</b><small>{p.online ? "已入席" : "离线"}</small></div>{p.host && <i title="大厅房主"><Ghost size={12} /></i>}</div>)}{Array.from({ length: 8 - room.players.length }, (_, i) => <div className="seat-pill empty" key={i}><span>?</span><div><b>等待夜客</b><small>分享链接入席</small></div></div>)}</div><div className="lobby-footer"><span>{spectator ? "你正在观战" : online ? "实时连接中" : "重连中"}</span>{self?.host && <button className="start-button" disabled={room.players.length < 3 || room.players.some(p => !p.online)} onClick={() => send({ type: "start" })}><Zap size={16} />洗牌并发牌</button>}</div></>}
+    {room.phase === "lobby" && <><div className="lobby-profile"><label htmlFor="lobby-nickname">你的昵称</label><div><input id="lobby-nickname" maxLength={12} value={nickname} onChange={event => setNickname(event.target.value)} onKeyDown={event => { if (event.key === "Enter") saveNickname(); }} /><button className="secondary" disabled={!self || spectator} onClick={saveNickname}><Check size={14} />保存</button></div><small>本机记住，之后入席会沿用</small></div><div className="seat-row">{room.players.map((p, i) => <div className="seat-pill" key={p.id}><span style={{ background: inks[i] }}>{p.name[0]}</span><div><b>{p.name}</b><small>{p.online ? "已入席" : "离线"}</small></div>{p.host && <i title="大厅房主"><Ghost size={12} /></i>}{self?.host && p.id !== self.id && <button className="kick-button" title={`请 ${p.name} 离席`} aria-label={`请 ${p.name} 离席`} onClick={() => send({ type: "kick", targetId: p.id })}><UserX size={13} /></button>}</div>)}{Array.from({ length: 8 - room.players.length }, (_, i) => <div className="seat-pill empty" key={i}><span>?</span><div><b>等待夜客</b><small>分享链接入席</small></div></div>)}</div><div className="lobby-footer"><span>{spectator ? "你正在观战" : online ? "实时连接中" : "重连中"}</span>{self?.host && <button className="start-button" disabled={room.players.length < 3 || room.players.some(p => !p.online)} onClick={() => send({ type: "start" })}><Zap size={16} />洗牌并发牌</button>}</div></>}
     {(isInitialDraft || isBonusDraft) && self && <div className="talent-draft"><div className="draft-note"><Sparkles size={18} /><div><b>{isBonusDraft ? "灵感迸发：选择额外天赋" : self.talentId ? `已选定「${TALENTS.find(t => t.id === self.talentId)?.name}」` : "从三张天赋中选一张"}</b><small>{isBonusDraft ? "仅本次选择对其他玩家保密" : self.talentId ? "等其他夜客完成选择，随后开始牌局" : "点选后立即锁定 · 只有你能看见这组三选一"}</small></div><span className="draft-status">{self.talentId && !isBonusDraft ? "已锁定" : "待选择"}</span></div><div className="talent-row">{self.talentChoices.map((id, i) => { const t = TALENTS.find(x => x.id === id)!; const chosen = !isBonusDraft && self.talentId === id; return <button key={id} className={`talent-card ${chosen ? "chosen" : ""}`} disabled={!!self.talentId && !isBonusDraft} onClick={() => send({ type: "choose_talent", talentId: id })}><span>天赋 0{i + 1}</span><strong>{t.name}</strong><p>{t.description}</p><i>{chosen ? <Check size={19} /> : <Sparkles size={18} />}</i><b>{chosen ? "已选定" : "点此选择"}</b></button>; })}</div></div>}
     {room.phase === "playing" && <div className={`action-dock ${canAct ? "is-your-turn" : ""}`}>
       <div className={`turn-readout ${canAct ? "your-turn" : ""}`}>
@@ -1327,11 +1351,11 @@ function App() {
         {!!self?.activeEffects.length && <div className="active-effects" aria-label="当前生效的天赋和道具"><small>当前效果</small><div>{self.activeEffects.map(effect => <span key={effect.id} className={`effect-chip is-${effect.category}`} title={effect.description}><i>{effect.source === "talent" ? "天赋" : "道具"}</i><b>{effect.name}</b></span>)}</div></div>}
       </div>
       <div className="item-area">
-        <div className="item-heading"><b>随身道具</b><span>本轮用量 <strong>{self?.usedItemsThisRound ?? 0}/{self?.itemLimit ?? 1}</strong>{self?.freeItemAvailable && <em>含免费次数</em>}</span></div>
+        <div className="item-heading"><b>随身道具</b><span>本轮用量 <strong>{self?.usedItemsThisRound ?? 0}/{self?.unlimitedItemsThisRound ? "∞" : self?.itemLimit ?? 1}</strong>{self?.unlimitedItemsThisRound ? <em>本轮无限</em> : self?.freeItemAvailable ? <em>含免费次数</em> : null}</span></div>
         <div className="item-strip">{self?.items.map((id, i) => {
           const item = ITEMS.find(x => x.id === id)!;
           const role = itemRole(id);
-          const needsTarget = ["jammer", "mark", "swindle", "snapshot"].includes(id);
+          const needsTarget = ["jammer", "handcuffs", "mark", "swindle", "snapshot"].includes(id);
           return <button key={`${id}-${i}`} className={`item-button is-${role} ${targetItem === id ? "is-arming" : ""}`} disabled={!canUseItem} onClick={() => {
             if (needsTarget) {
               setTargetItem(value => value === id ? "" : id);

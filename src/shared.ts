@@ -145,13 +145,13 @@ export const TALENTS: Talent[] = [
     id: "secondwind",
     name: "回光客",
     mark: "回",
-    description: "每轮第一次降至 2 点耐久或更低时，恢复 1 点。",
+    description: "每轮第一次降至 1 点耐久或更低时，恢复 1 点。",
   },
   {
     id: "berserker",
     name: "孤注武者",
     mark: "狂",
-    description: "以 3 点耐久开局；每轮第一次打出实弹额外造成 1 点伤害。",
+    description: "以 2 点耐久开局；每轮第一次打出实弹额外造成 1 点伤害。",
   },
   {
     id: "bodyguard",
@@ -199,7 +199,7 @@ export const TALENTS: Talent[] = [
     id: "hotblood",
     name: "热血客",
     mark: "热",
-    description: "耐久首次降至 2 点或更低后，下一发实弹额外造成 1 点伤害。",
+    description: "耐久首次降至 1 点或更低后，下一发实弹额外造成 1 点伤害。",
   },
 ];
 
@@ -214,13 +214,19 @@ export const ITEMS: Item[] = [
     id: "patch",
     name: "急救贴",
     mark: "+",
-    description: "恢复 1 点耐久，最高 4 点。",
+    description: "恢复 1 点耐久，不能超过你的耐久上限。",
   },
   {
     id: "lens",
     name: "读弹镜",
     mark: "◉",
     description: "查看自己下一发的弹种。",
+  },
+  {
+    id: "beer",
+    name: "退膛啤酒",
+    mark: "啤",
+    description: "退出自己当前未发射的一发子弹，只把弹种告诉你自己。",
   },
   {
     id: "coin",
@@ -250,7 +256,25 @@ export const ITEMS: Item[] = [
     id: "tonic",
     name: "暖身药剂",
     mark: "暖",
-    description: "恢复 2 点耐久，最高 4 点。",
+    description: "恢复 2 点耐久，不能超过你的耐久上限。",
+  },
+  {
+    id: "cigarette",
+    name: "香烟",
+    mark: "烟",
+    description: "只有弹匣打空后才能使用，恢复 1 点耐久。",
+  },
+  {
+    id: "handcuffs",
+    name: "手铐",
+    mark: "铐",
+    description: "指定一名对手，让他下次轮到行动时跳过。",
+  },
+  {
+    id: "expiredmedicine",
+    name: "过期药",
+    mark: "药",
+    description: "50% 恢复 2 点耐久，50% 损失 1 点耐久。",
   },
   {
     id: "smoke",
@@ -304,7 +328,7 @@ export const ITEMS: Item[] = [
     id: "voucher",
     name: "续杯券",
     mark: "券",
-    description: "本轮道具使用额度增加 1 次。",
+    description: "本轮可以无限次使用道具。",
   },
   {
     id: "mark",
@@ -478,6 +502,7 @@ export const ROUND_EVENTS: RoundEvent[] = [
 export interface PrivatePlayer {
   id: string;
   name: string;
+  nickname?: string;
   characterKey?: string;
   host?: boolean;
   online: boolean;
@@ -532,6 +557,7 @@ export interface SelfState {
   itemUses: number;
   paidItemUses: number;
   itemLimit: number;
+  unlimitedItemsThisRound: boolean;
   freeItemAvailable: boolean;
   usedItemsThisRound: number;
   nextBullet: boolean | null;
@@ -557,6 +583,7 @@ export interface ActiveEffect {
 
 export type RoomMessage =
   | { type: "state"; room: PublicRoom; self: SelfState | null; isSpectator: boolean }
+  | { type: "kicked"; message: string }
   | { type: "error"; message: string };
 
 export type ClientMessage =
@@ -566,4 +593,6 @@ export type ClientMessage =
   | { type: "action"; action: "fire"; targetId: string }
   | { type: "action"; action: "reload" }
   | { type: "use_item"; itemId: string; targetId?: string }
+  | { type: "kick"; targetId: string }
+  | { type: "rename"; name: string }
   | { type: "leave" };

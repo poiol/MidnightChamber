@@ -23,6 +23,7 @@ interface Seat {
   ready?: boolean;
   token: string;
   name: string;
+  nickname?: string;
   characterKey: string | null;
   host: boolean;
   online: boolean;
@@ -67,6 +68,8 @@ interface Seat {
   mirrorArmed: boolean;
   marked: boolean;
   bonusItemUsesThisRound: number;
+  itemUnlimitedThisRound: boolean;
+  skipNextTurn: boolean;
   steadyhandUsed: boolean;
   frugalUsed: boolean;
   secondWindUsed: boolean;
@@ -114,6 +117,7 @@ const TURN_SECONDS = 25;
 const TALENT_SECONDS = 15;
 const MAX_SPECTATORS = 12;
 const MAX_LOGS = 120;
+const BASE_HEALTH = 3;
 
 function json(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
@@ -145,19 +149,25 @@ function cleanName(value: unknown): string {
   return name || "夜客";
 }
 
+function seatLabel(seat: Seat): string {
+  return seat.nickname && seat.nickname !== seat.name ? `${seat.name}（${seat.nickname}）` : seat.name;
+}
+
 function makeSeat(input: {
   token: string;
   name: string;
   host: boolean;
+  nickname?: string;
 }): Seat {
   return {
     id: crypto.randomUUID(),
     token: input.token,
     name: cleanName(input.name),
+    nickname: cleanName(input.nickname ?? input.name),
     characterKey: null,
     host: input.host,
     online: false,
-    health: 4,
+    health: BASE_HEALTH,
     talentId: null,
     bonusTalentId: null,
     talentChoices: [],
@@ -198,6 +208,8 @@ function makeSeat(input: {
     mirrorArmed: false,
     marked: false,
     bonusItemUsesThisRound: 0,
+    itemUnlimitedThisRound: false,
+    skipNextTurn: false,
     steadyhandUsed: false,
     frugalUsed: false,
     secondWindUsed: false,
@@ -244,7 +256,7 @@ function hasTalent(seat: Seat, talentId: string): boolean {
 }
 
 function healthCap(seat: Seat): number {
-  return 4 + Number(hasTalent(seat, "heavyhand"));
+  return BASE_HEALTH + Number(hasTalent(seat, "heavyhand"));
 }
 
 function activeEffects(seat: Seat): ActiveEffect[] {
@@ -257,6 +269,7 @@ function activeEffects(seat: Seat): ActiveEffect[] {
     { id: "quickdraw", category: "utility", active: !seat.freeItemUsed },
     { id: "ballistician", category: "ammo", active: !seat.talentReloadUsed },
     { id: "spotlight", category: "fortune", active: !seat.spotlightTalentUsed },
+    { id: "scavenger", category: "utility", active: true },
     { id: "ironcoat", category: "defense", active: seat.armorSource === "ironcoat" },
     { id: "gambler", category: "ammo", active: true },
     { id: "medic", category: "defense", active: !seat.medicUsed },
@@ -311,6 +324,7 @@ function activeEffects(seat: Seat): ActiveEffect[] {
   if (seat.reverseNext) addItem("reverse", "逆命弹", "下一发子弹的弹种将反转。", "offense");
   if (seat.pocketwatchArmed) addItem("pocketwatch", "停摆怀表", "下一次受到致命伤害时，有 50% 概率保留 1 点耐久。", "defense");
   if (seat.jammed) addItem("jammer", "干扰火花", "你的下一发实弹会变为空弹。", "control");
+  if (seat.skipNextTurn) addItem("handcuffs", "手铐", "下次轮到行动时会跳过。", "control");
   if (seat.burstShotArmed) addItem("burst", "连发装置", "下次开火将追加一发。", "offense");
   if (seat.overchargeArmed) addItem("overcharge", "火药加码", "下一发实弹额外造成 1 点伤害。", "offense");
   if (seat.blankNext) addItem("blankseal", "哑火封条", "下一发子弹必为空弹。", "control");
@@ -318,7 +332,7 @@ function activeEffects(seat: Seat): ActiveEffect[] {
   if (seat.pierceNext) addItem("silverbullet", "穿甲弹", "下一发实弹无视防弹插板。", "offense");
   if (seat.mirrorArmed) addItem("mirrorplate", "镜面护符", "抵挡下一发实弹，并反转攻击者下一发弹种。", "defense");
   if (seat.marked) addItem("marked", "悬赏标记", "下次受到的实弹伤害增加 1 点。", "control");
-  if (seat.bonusItemUsesThisRound) addItem("voucher", "续杯券", "本轮道具使用额度额外增加 1 次。", "utility");
+  if (seat.itemUnlimitedThisRound) addItem("voucher", "续杯券", "本轮可以无限次使用道具。", "utility");
   return effects;
 }
 
@@ -382,7 +396,12 @@ function startDraft(room: RoomState): void {
   room.expiresAt = Date.now() + 12 * 60 * 60 * 1000;
   room.players = shuffled(room.players).map((old, index) => {
     const character = matchCharacters[index];
-    const seat = makeSeat({ token: old.token, host: old.host, name: character.name });
+    const seat = makeSeat({
+      token: old.token,
+      host: old.host,
+      name: character.name,
+      nickname: old.nickname ?? old.name,
+    });
     seat.id = old.id;
     seat.aliasId = crypto.randomUUID();
     seat.characterKey = character.key;
@@ -470,6 +489,7 @@ function pickEvent(room: RoomState): void {
     player.luckyGuardUsed = false;
     player.crosswindChecked = false;
     player.bonusItemUsesThisRound = 0;
+    player.itemUnlimitedThisRound = false;
     player.steadyhandUsed = false;
     player.frugalUsed = false;
     player.bodyguardUsed = false;
@@ -493,7 +513,7 @@ function startMatch(room: RoomState): void {
   room.phase = "playing";
   room.round = 1;
   room.winnerId = null;
-  room.order = shuffled(room.players.map((player) => player.id));
+  room.order = room.players.map((player) => player.id);
   room.turnIndex = 0;
   room.talentDraftPlayerId = null;
   room.expiresAt = Date.now() + 12 * 60 * 60 * 1000;
@@ -501,8 +521,8 @@ function startMatch(room: RoomState): void {
     player.talentChoices = [];
     player.armor = hasTalent(player, "ironcoat");
     player.armorSource = player.armor ? "ironcoat" : null;
-    if (hasTalent(player, "heavyhand")) player.health = 5;
-    if (hasTalent(player, "berserker")) player.health = 3;
+    player.health = healthCap(player);
+    if (hasTalent(player, "berserker")) player.health = 2;
     drawItem(player);
     drawItem(player);
     if (hasTalent(player, "scavenger")) drawItem(player);
@@ -539,21 +559,54 @@ function reloadPlayer(room: RoomState, player: Seat): boolean {
   return talentFree || roundFree;
 }
 
+function returnToLobby(room: RoomState): void {
+  room.phase = "lobby";
+  room.round = 0;
+  room.order = [];
+  room.turnIndex = 0;
+  room.eventId = "quiet";
+  room.firstSpotlightHit = false;
+  room.bountyClaimed = false;
+  room.talentDraftPlayerId = null;
+  room.winnerId = null;
+  room.deadlineAt = null;
+  room.expiresAt = Date.now() + 24 * 60 * 60 * 1000;
+  room.players = room.players.map((old) => {
+    const lobbySeat = makeSeat({
+      token: old.token,
+      name: old.nickname ?? old.name,
+      nickname: old.nickname ?? old.name,
+      host: old.host,
+    });
+    lobbySeat.id = old.id;
+    lobbySeat.bot = old.bot;
+    lobbySeat.online = old.online;
+    return lobbySeat;
+  });
+  addLog(room, "牌局结束，仍在房间的夜客回到了大厅。", "system");
+}
+
 function advanceTurn(room: RoomState): void {
   if (alivePlayers(room).length <= 1) {
-    room.phase = "ended";
-    room.winnerId = alivePlayers(room)[0]?.id ?? null;
-    room.deadlineAt = null;
-    room.expiresAt = Date.now() + 2 * 60 * 60 * 1000;
-    const winner = room.players.find((player) => player.id === room.winnerId);
-    addLog(room, winner ? `${winner.name} 成为最后一位夜客。` : "所有夜客同时离场，本局平局。", "event");
+    const winnerId = alivePlayers(room)[0]?.id ?? null;
+    const winner = room.players.find((player) => player.id === winnerId);
+    addLog(room, winner ? `${seatLabel(winner)} 成为最后一位夜客。` : "所有夜客同时离场，本局平局。", "event");
+    returnToLobby(room);
     return;
   }
 
   let nextIndex = room.turnIndex + 1;
   while (nextIndex < room.order.length) {
     const candidate = room.players.find((player) => player.id === room.order[nextIndex]);
-    if (candidate && candidate.health > 0) break;
+    if (candidate && candidate.health > 0) {
+      if (candidate.skipNextTurn) {
+        candidate.skipNextTurn = false;
+        addLog(room, `${seatLabel(candidate)} 被手铐跳过了这次行动。`, "item", { type: "use", target: publicId(candidate) });
+        nextIndex += 1;
+        continue;
+      }
+      break;
+    }
     nextIndex += 1;
   }
 
@@ -914,22 +967,23 @@ function resolveHit(room: RoomState, attacker: Seat, initialTarget: Seat): strin
       addLog(room, `${target.name} 没能跳完最后一舞。`, "event");
     }
   }
-  if (target.health > 0 && target.health <= 2 && healthBefore > target.health && hasTalent(target, "hotblood")) {
+  if (target.health > 0 && target.health <= 1 && healthBefore > target.health && hasTalent(target, "hotblood")) {
     target.hotbloodArmed = true;
     addLog(room, `${target.name} 进入热血状态，下一发实弹伤害增加。`, "event");
   }
-  if (target.health > 0 && target.health <= 2 && healthBefore > target.health &&
+  if (target.health > 0 && target.health <= 1 && healthBefore > target.health &&
     hasTalent(target, "secondwind") && !target.secondWindUsed) {
     target.secondWindUsed = true;
     target.health = Math.min(healthCap(target), target.health + 1);
     addLog(room, `${target.name} 的回光天赋生效，恢复 1 点耐久。`, "item");
   }
   const actualDamage = Math.max(0, healthBefore - target.health);
+  const targetDisplay = target.health === 0 ? seatLabel(target) : target.name;
   addLog(
     room,
     actualDamage > 0
-      ? `${attacker.name} 打出实弹，${target.name} 损失 ${actualDamage} 点耐久。`
-      : `${attacker.name} 打出实弹，但 ${target.name} 没有损失耐久。`,
+      ? `${attacker.name} 打出实弹，${targetDisplay} 损失 ${actualDamage} 点耐久。`
+      : `${attacker.name} 打出实弹，但 ${targetDisplay} 没有损失耐久。`,
     target.health === 0 ? "danger" : "shot",
     shot(actualDamage),
   );
@@ -974,7 +1028,7 @@ function resolveHit(room: RoomState, attacker: Seat, initialTarget: Seat): strin
   if (room.eventId === "luckybreak" && actualDamage > 0 && !attacker.luckyBreakHitUsed) {
     attacker.luckyBreakHitUsed = true;
     if (Math.random() < 0.15) {
-      const healthCap = 4 + Number(hasTalent(attacker, "heavyhand"));
+      const healthCap = BASE_HEALTH + Number(hasTalent(attacker, "heavyhand"));
       if (attacker.health < healthCap) {
         attacker.health += 1;
         addLog(room, `${attacker.name} 的好运连庄生效，恢复 1 点耐久。`, "item");
@@ -1014,6 +1068,7 @@ function publicRoom(room: RoomState): PublicRoom {
     players: room.players.map((player) => ({
       id: publicId(player),
       name: player.name,
+      ...(player.health <= 0 && player.nickname && { nickname: player.nickname }),
       ...(room.phase !== "lobby" && player.characterKey && { characterKey: player.characterKey }),
       ...(room.phase === "lobby" && { host: player.host }),
       online: player.online,
@@ -1051,6 +1106,7 @@ function privateState(room: RoomState, player: Seat): SelfState {
     itemUses: player.itemUsesThisRound,
     paidItemUses: player.paidItemUsesThisRound,
     itemLimit: itemLimit(room, player),
+    unlimitedItemsThisRound: player.itemUnlimitedThisRound,
     freeItemAvailable: freeItemAvailable(room, player),
     usedItemsThisRound: player.itemUsesThisRound,
     nextBullet: room.eventId === "blackout" ? null : player.peek,
@@ -1172,6 +1228,10 @@ export class GameRoom {
 
     const room = await this.ctx.storage.get<RoomState>("room");
     if (!room) return json({ error: "找不到这个房间。" }, 404);
+    if (room.phase === "ended") {
+      returnToLobby(room);
+      await this.ctx.storage.put("room", room);
+    }
 
     if (url.pathname === "/status") {
       return json({ code: room.code, phase: room.phase });
@@ -1199,7 +1259,10 @@ export class GameRoom {
 
       if (player) {
         player.online = true;
-        if (room.phase === "lobby") player.name = name;
+        if (room.phase === "lobby") {
+          player.name = name;
+          player.nickname = name;
+        }
         await this.ctx.storage.put("room", room);
       }
 
@@ -1241,6 +1304,7 @@ export class GameRoom {
       return;
     }
 
+    let kickedPlayerId: string | null = null;
     try {
       await this.ctx.storage.transaction(async (transaction) => {
         const room = await transaction.get<RoomState>("room");
@@ -1255,6 +1319,31 @@ export class GameRoom {
 
         const player = room.players.find((candidate) => candidate.id === attachment.playerId);
         if (!player) throw new Error("没有找到你的座位。");
+
+        if (input.type === "rename") {
+          if (room.phase !== "lobby") throw new Error("开局后不能改昵称。");
+          const previous = player.name;
+          const next = cleanName(input.name);
+          player.name = next;
+          player.nickname = next;
+          if (previous !== next) addLog(room, `${previous} 改名为 ${next}。`, "system");
+          await transaction.put("room", room);
+          return;
+        }
+
+        if (input.type === "kick") {
+          if (room.phase !== "lobby") throw new Error("开局后不能请人离席。");
+          if (!player.host) throw new Error("只有房主可以请人离席。");
+          const target = room.players.find((candidate) => publicId(candidate) === input.targetId);
+          if (!target) throw new Error("没有找到要请离的玩家。");
+          if (target.id === player.id) throw new Error("房主不能请自己离席。");
+          room.players = room.players.filter((candidate) => candidate.id !== target.id);
+          room.order = room.order.filter((id) => id !== target.id);
+          addLog(room, `${player.name} 请 ${target.name} 离开了准备房间。`, "system");
+          kickedPlayerId = target.id;
+          await transaction.put("room", room);
+          return;
+        }
 
         if (input.type === "start") {
           if (room.phase !== "lobby" && room.phase !== "ended") throw new Error("当前阶段不能开始。");
@@ -1332,7 +1421,9 @@ export class GameRoom {
         if (input.type === "use_item") {
           const itemIndex = player.items.indexOf(input.itemId);
           if (itemIndex < 0) throw new Error("这件道具不在你的背包里。");
-          if (player.itemUsesThisRound >= itemLimit(room, player)) throw new Error("本轮道具额度已用完。");
+          if (!player.itemUnlimitedThisRound && player.itemUsesThisRound >= itemLimit(room, player)) {
+            throw new Error("本轮道具额度已用完。");
+          }
           const freeAvailable = freeItemAvailable(room, player);
           const item = ITEMS.find((entry) => entry.id === input.itemId);
           if (!item) throw new Error("道具数据无效。");
@@ -1342,9 +1433,12 @@ export class GameRoom {
           if ((input.itemId === "patch" || input.itemId === "tonic") && player.health >= healthCap(player)) {
             throw new Error("耐久已满，无法恢复。");
           }
-          if (["lens", "shuffle", "reverse", "overcharge", "blankseal", "luckyshot", "silverbullet"].includes(input.itemId) &&
+          if (["lens", "beer", "shuffle", "reverse", "overcharge", "blankseal", "luckyshot", "silverbullet"].includes(input.itemId) &&
             player.chamberIndex >= player.chambers.length) {
             throw new Error("弹匣已空，请先重新装弹。");
+          }
+          if (input.itemId === "cigarette" && player.chamberIndex < player.chambers.length) {
+            throw new Error("香烟要等弹匣打空后才能抽。");
           }
           if (input.itemId === "burst" && player.chambers.length - player.chamberIndex < 2) {
             throw new Error("连发装置至少需要两发剩余弹药。");
@@ -1352,7 +1446,7 @@ export class GameRoom {
           if (input.itemId === "reserve" && player.chambers.length >= 8) {
             throw new Error("弹膛已满，备用弹壳无法加入。");
           }
-          if (["jammer", "mark", "swindle", "snapshot"].includes(input.itemId) && !target) {
+          if (["jammer", "handcuffs", "mark", "swindle", "snapshot"].includes(input.itemId) && !target) {
             throw new Error("请选择一位存活的对手。");
           }
           if (input.itemId === "swindle" &&
@@ -1365,6 +1459,9 @@ export class GameRoom {
           if (input.itemId === "contract" &&
             (player.health <= 1 || itemCapacity(player) - player.items.length < 2)) {
             throw new Error("血契需要至少 2 点耐久和两个空道具位。");
+          }
+          if (input.itemId === "voucher" && player.itemUnlimitedThisRound) {
+            throw new Error("续杯券已经生效了。");
           }
 
           let frugalDiscount = false;
@@ -1383,6 +1480,7 @@ export class GameRoom {
           let privateText = `${item.name} 已使用。`;
           let publicText: string | null = null;
           let publicTarget: string | undefined;
+          let publicFx: LogEntry["fx"] | undefined;
           const beforeHealth = player.health;
           if (input.itemId === "plate") {
             player.armor = true;
@@ -1401,9 +1499,29 @@ export class GameRoom {
             player.health += restored;
             publicText = `${player.name} 恢复了 ${restored} 点耐久。`;
           }
+          if (input.itemId === "cigarette") {
+            player.health = Math.min(healthCap(player), player.health + 1);
+            privateText = `香烟让你恢复了 ${player.health - beforeHealth} 点耐久。`;
+          }
+          if (input.itemId === "expiredmedicine") {
+            if (Math.random() < 0.5) {
+              const restored = Math.min(2, healthCap(player) - player.health);
+              player.health += restored;
+              privateText = `过期药的好结果：恢复了 ${restored} 点耐久。`;
+            } else {
+              player.health = Math.max(0, player.health - 1);
+              privateText = "过期药的坏结果：损失 1 点耐久。";
+              publicText = `${player.name} 吃下过期药后损失了 1 点耐久。`;
+            }
+          }
           if (input.itemId === "lens") {
             player.peek = nextBullet(player);
             privateText = `读弹镜显示：下一发是${player.peek ? "实弹" : "空弹"}。`;
+          }
+          if (input.itemId === "beer") {
+            const ejected = player.chambers.splice(player.chamberIndex, 1)[0];
+            player.peek = hasTalent(player, "gambler") && room.eventId !== "blackout" ? nextBullet(player) : null;
+            privateText = `退膛啤酒退出了一发${ejected ? "实弹" : "空弹"}。`;
           }
           if (input.itemId === "coin") player.redirect = true;
           if (input.itemId === "jammer") {
@@ -1434,8 +1552,13 @@ export class GameRoom {
             privateText = `备用弹壳加入 ${additions.length} 发弹药。`;
           }
           if (input.itemId === "voucher") {
-            player.bonusItemUsesThisRound += 1;
-            privateText = "续杯券生效：本轮道具额度增加 1 次。";
+            player.itemUnlimitedThisRound = true;
+            privateText = "续杯券生效：本轮可以无限次使用道具。";
+          }
+          if (input.itemId === "handcuffs") {
+            target!.skipNextTurn = true;
+            publicText = `${player.name} 给 ${target!.name} 戴上了手铐；他下次轮到时会跳过行动。`;
+            publicFx = { type: "use", target: publicId(target!) };
           }
           if (input.itemId === "mark") {
             target!.marked = true;
@@ -1537,9 +1660,9 @@ export class GameRoom {
           }
 
           addPrivateLog(player, room, privateText, { type: "use", target: publicId(player) });
-          if (publicText) addLog(room, publicText, "item", publicTarget ? { type: "loot", target: publicTarget } : undefined);
+          if (publicText) addLog(room, publicText, "item", publicFx ?? (publicTarget ? { type: "loot", target: publicTarget } : undefined));
           if (player.health <= 0) {
-            addLog(room, `${player.name} 死亡。`, "danger");
+            addLog(room, `${seatLabel(player)} 死亡。`, "danger");
             advanceTurn(room);
             await this.setNextAlarm(room);
           }
@@ -1569,6 +1692,18 @@ export class GameRoom {
         }
         throw new Error("未知操作。");
       });
+      if (kickedPlayerId) {
+        const message = JSON.stringify({
+          type: "kicked",
+          message: "你被房主请出了准备房间。",
+        } satisfies RoomMessage);
+        for (const connected of this.ctx.getWebSockets()) {
+          const connectedAttachment = connected.deserializeAttachment() as SocketAttachment;
+          if (connectedAttachment.playerId === kickedPlayerId && connected.readyState === WebSocket.OPEN) {
+            connected.send(message);
+          }
+        }
+      }
       await this.broadcast();
     } catch (error) {
       socket.send(JSON.stringify({ type: "error", message: error instanceof Error ? error.message : "操作失败。" } satisfies RoomMessage));

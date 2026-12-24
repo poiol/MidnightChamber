@@ -7,6 +7,7 @@
     "dev": "npm run build && concurrently -k -n worker,ui \"wrangler dev --local --port 8787\" \"vite --host 0.0.0.0\"",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
+    "test:content": "node tests/content-data.mjs",
     "test:local": "node tests/local-room.mjs",
     "models:prepare": "node scripts/prepare-models.mjs",
     "deploy": "npm run build && wrangler deploy",
