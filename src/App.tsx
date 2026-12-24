@@ -169,9 +169,12 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
   active.current = { room, onAim, canTarget };
   const actors = useRef<Actor[]>([]);
   const burstRef = useRef<THREE.Group | null>(null);
+  const flashRef = useRef<THREE.PointLight | null>(null);
   const lights = useRef<{
     warm: THREE.PointLight;
     room: THREE.PointLight;
+    table: THREE.PointLight;
+    window: THREE.PointLight;
     fill: THREE.HemisphereLight;
     moon: THREE.DirectionalLight;
     lanterns: THREE.PointLight[];
@@ -179,6 +182,7 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
     fire: THREE.PointLight;
     snow: THREE.Group;
     lanternFlame: THREE.MeshStandardMaterial;
+    glows: THREE.Sprite[];
   } | null>(null);
   const aimState = useRef({ shooterId: "", targetId: "", enabled: false });
   aimState.current = { shooterId: room?.turnPlayerId ?? "", targetId: focusedId, enabled: room?.phase === "playing" };
@@ -222,11 +226,13 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
     resize(); addEventListener("resize", resize);
     const kit = new Kit();
     const portrait = innerWidth / innerHeight < .82;
-    const fill = new THREE.HemisphereLight(0xffe5c3, 0x3d5152, portrait ? 3.1 : 2.2); scene.add(fill);
-    const moon = new THREE.DirectionalLight(0xffd59b, 2.2); moon.position.set(-8, 16, 9); moon.castShadow = true;
-    moon.shadow.mapSize.set(1536, 1536); moon.shadow.camera.left = -12; moon.shadow.camera.right = 12; moon.shadow.camera.top = 12; moon.shadow.camera.bottom = -12; moon.shadow.bias = -.0003; moon.shadow.radius = 3; scene.add(moon);
-    const lamp = new THREE.PointLight(0xffae55, 5, 15, 2); lamp.position.set(0, 7, 1); scene.add(lamp);
-    const lamp2 = new THREE.PointLight(0x55d8ca, 2.4, 15, 2); lamp2.position.set(0, 4, -5.8); scene.add(lamp2);
+    const fill = new THREE.HemisphereLight(0xffe5c3, 0x263a45, portrait ? 2.9 : 2.15); scene.add(fill);
+    const moon = new THREE.DirectionalLight(0xffd59b, 2.45); moon.position.set(-8, 16, 9); moon.castShadow = true;
+    moon.shadow.mapSize.set(portrait ? 1024 : 1536, portrait ? 1024 : 1536); moon.shadow.camera.left = -12; moon.shadow.camera.right = 12; moon.shadow.camera.top = 12; moon.shadow.camera.bottom = -12; moon.shadow.camera.near = 1; moon.shadow.camera.far = 34; moon.shadow.bias = -.0003; moon.shadow.normalBias = .035; moon.shadow.radius = 2.4; scene.add(moon);
+    const lamp = new THREE.PointLight(0xffae55, 5.6, 15, 2); lamp.position.set(0, 7, 1); scene.add(lamp);
+    const lamp2 = new THREE.PointLight(0x55d8ca, 2.8, 15, 2); lamp2.position.set(0, 4, -5.8); scene.add(lamp2);
+    const tableLight = new THREE.PointLight(0xffc46d, 2.6, 8.5, 2); tableLight.position.set(0, 4.8, tableOffsetZ); scene.add(tableLight);
+    const windowLight = new THREE.PointLight(0x6fa8ff, 1.7, 13, 2); windowLight.position.set(0, 4.6, -7.25); scene.add(windowLight);
     const lanterns = [-8.1, 8.1].map(x => {
       const lantern = new THREE.PointLight(0xffb04d, 3, 12, 2);
       lantern.position.set(x, 5.5, -7.55);
@@ -242,7 +248,7 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
     spotlight.target.position.set(0, 1.5, 0);
     spotlight.castShadow = true;
     scene.add(spotlight, spotlight.target);
-    lights.current = { warm: lamp, room: lamp2, fill, moon, lanterns, spotlight, fire: fireLight, snow: new THREE.Group(), lanternFlame };
+    lights.current = { warm: lamp, room: lamp2, table: tableLight, window: windowLight, fill, moon, lanterns, spotlight, fire: fireLight, snow: new THREE.Group(), lanternFlame, glows: [] };
     const mat = (color: number, rough = 1, metal = 0) => new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal });
     const cube = new THREE.BoxGeometry(1, 1, 1);
     const addBox = (pos: [number, number, number], scale: [number, number, number], color: number, parent: THREE.Object3D = scene, material?: THREE.Material) => { const mesh = new THREE.Mesh(cube, material ?? mat(color)); mesh.position.set(...pos); mesh.scale.set(...scale); mesh.castShadow = true; mesh.receiveShadow = true; parent.add(mesh); return mesh; };
@@ -254,9 +260,53 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
       parent.add(mesh);
       return mesh;
     };
+    const glowCanvas = document.createElement("canvas");
+    glowCanvas.width = 64;
+    glowCanvas.height = 64;
+    const glowContext = glowCanvas.getContext("2d");
+    if (glowContext) {
+      const gradient = glowContext.createRadialGradient(32, 32, 1, 32, 32, 32);
+      gradient.addColorStop(0, "rgba(255,255,255,1)");
+      gradient.addColorStop(.22, "rgba(255,255,255,.82)");
+      gradient.addColorStop(.58, "rgba(255,255,255,.2)");
+      gradient.addColorStop(1, "rgba(255,255,255,0)");
+      glowContext.fillStyle = gradient;
+      glowContext.fillRect(0, 0, 64, 64);
+    }
+    const glowTexture = new THREE.CanvasTexture(glowCanvas);
+    glowTexture.colorSpace = THREE.SRGBColorSpace;
+    const addGlow = (pos: [number, number, number], color: number, size: number, opacity: number) => {
+      const sprite = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: glowTexture,
+        color,
+        transparent: true,
+        opacity,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      }));
+      sprite.position.set(...pos);
+      sprite.scale.set(size, size, 1);
+      scene.add(sprite);
+      lights.current?.glows.push(sprite);
+      return sprite;
+    };
     addBox([0, -.55, 0], [18, .4, 17], 0x3a3538);
     addBox([0, -.32, 0], [10.4, .045, 10.4], 0x57363a);
     addBox([0, -.29, 0], [9.9, .025, 9.9], 0x68423f);
+    const rug = new THREE.Mesh(new THREE.CircleGeometry(4.85, 48), mat(0x3d2932, .94, .02));
+    rug.rotation.x = -Math.PI / 2;
+    rug.position.y = -.255;
+    rug.receiveShadow = true;
+    scene.add(rug);
+    const rugTrim = new THREE.Mesh(new THREE.TorusGeometry(4.72, .055, 6, 48), mat(0x9b613c, .6, .15));
+    rugTrim.rotation.x = -Math.PI / 2;
+    rugTrim.position.y = -.235;
+    rugTrim.receiveShadow = true;
+    scene.add(rugTrim);
+    const tableShadow = new THREE.Mesh(new THREE.CircleGeometry(3.25, 40), new THREE.MeshBasicMaterial({ color: 0x151219, transparent: true, opacity: .3, depthWrite: false }));
+    tableShadow.rotation.x = -Math.PI / 2;
+    tableShadow.position.set(0, -.19, tableOffsetZ);
+    scene.add(tableShadow);
     const windowCenters = [-5.6, 0, 5.6];
     const windowWidth = 3.15, windowBottom = 1.85, windowTop = 6.25;
     const wallRanges: [number, number][] = [[-9, -7.175], [-4.025, -1.575], [1.575, 4.025], [7.175, 9]];
@@ -279,6 +329,7 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
       addBox([x, middle, -8.13], [.12, windowTop - windowBottom, .2], 0x8b593b);
       addBox([x, middle, -8.12], [windowWidth, .1, .2], 0x8b593b);
       addBox([x, windowBottom - .16, -8.01], [windowWidth + .42, .21, .4], 0xc68a4e);
+      addGlow([x, middle, -8.46], 0x76a9ff, 3.65, .105);
     }
     const sideCenters = [-5.55, -1.85, 1.85, 5.55], sideWidth = 2.8;
     const sideRanges: [number, number][] = [[-8.25, -6.95], [-4.15, -3.25], [-.45, .45], [3.25, 4.15], [6.95, 8.25]];
@@ -311,6 +362,7 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
       addBox([x, 5.55, -7.55], [.5, .18, .48], 0x9c572f);
       addBox([x, 5.04, -7.55], [.34, .72, .34], 0xffbd58, scene, lanternFlame);
       addBox([x, 4.57, -7.55], [.5, .14, .48], 0x8b4d35);
+      addGlow([x, 5.02, -7.7], 0xffa349, 2.7, .2);
     }
     addBox([0, 1.25, -6.9], [7.6, 1.6, 1.3], 0x61332b);
     addBox([0, 2.12, -6.9], [7.95, .19, 1.48], 0xd28a43);
@@ -335,6 +387,7 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
     for (let k = 0; k < 5; k++) addBox([6.45 + (k % 3) * .65, 2.45 + Math.floor(k / 3) * .6, -3.84], [.52, .52, .28], 0x7f4b3b);
     addBox([7.2, 1.15, -3.92], [1.55, .55, .13], 0x171723);
     for (let k = 0; k < 9; k++) { const ember = addBox([6.6 + Math.random() * 1.2, 1.47 + Math.random() * 1.1, -3.8], [.12 + Math.random() * .14, .5 + Math.random() * .8, .12], k % 2 ? 0xffb23f : 0xf0522b); ember.userData.phase = Math.random() * 10; }
+    addGlow([7.2, 2.45, -3.86], 0xff7b3f, 2.55, .16);
     const snow = lights.current!.snow;
     const snowGeometry = new THREE.BoxGeometry(.055, .055, .055);
     const snowMaterial = new THREE.MeshBasicMaterial({ color: 0xd8ecff, transparent: true, opacity: .9 });
@@ -356,7 +409,23 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
     }
     snow.visible = false;
     scene.add(snow);
+    const moteCount = portrait ? 26 : 44;
+    const motePositions = new Float32Array(moteCount * 3);
+    const moteSpeeds = new Float32Array(moteCount);
+    for (let i = 0; i < moteCount; i++) {
+      motePositions[i * 3] = (Math.random() - .5) * 13.5;
+      motePositions[i * 3 + 1] = .55 + Math.random() * 5.9;
+      motePositions[i * 3 + 2] = -6.2 + Math.random() * 9.2;
+      moteSpeeds[i] = .035 + Math.random() * .08;
+    }
+    const moteGeometry = new THREE.BufferGeometry();
+    moteGeometry.setAttribute("position", new THREE.BufferAttribute(motePositions, 3));
+    const moteMaterial = new THREE.PointsMaterial({ color: 0xffd88b, size: portrait ? .045 : .055, transparent: true, opacity: .46, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: true });
+    const motes = new THREE.Points(moteGeometry, moteMaterial);
+    motes.frustumCulled = false;
+    scene.add(motes);
     const table = new THREE.Group(); table.position.z = tableOffsetZ; scene.add(table);
+    addGlow([0, 1.75, tableOffsetZ + .02], 0xffb957, 4.7, .075);
     addCylinder([0, .76, 0], 1.68, 1.95, .65, 0x53383a, table);
     addCylinder([0, .38, 0], 2.08, 2.2, .18, 0x493438, table);
     addCylinder([0, 1.18, 0], 2.75, 2.75, .34, 0x593238, table);
@@ -429,6 +498,16 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
       actor.root.traverse(obj => { obj.userData.avatar = true; });
     });
     const burst = new THREE.Group(); scene.add(burst); burstRef.current = burst;
+    const impactRing = new THREE.Mesh(
+      new THREE.RingGeometry(.12, .2, 16),
+      new THREE.MeshBasicMaterial({ color: 0xffd47a, transparent: true, opacity: 0, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    impactRing.rotation.x = -Math.PI / 2;
+    impactRing.visible = false;
+    scene.add(impactRing);
+    const fxFlash = new THREE.PointLight(0xffd27a, 0, 6.5, 2);
+    scene.add(fxFlash);
+    flashRef.current = fxFlash;
     for (let k = 0; k < 16; k++) {
       const p = new THREE.Mesh(new THREE.BoxGeometry(.1, .1, .1), new THREE.MeshBasicMaterial({ color: k % 2 ? 0xffd86e : 0x47efdf, transparent: true }));
       p.visible = false;
@@ -440,9 +519,16 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
       burst.userData.startedAt = performance.now() / 1000;
       burst.userData.seed = seed;
       burst.visible = true;
+      impactRing.position.copy(burst.position);
+      impactRing.userData.startedAt = burst.userData.startedAt;
+      impactRing.visible = true;
+      impactRing.scale.setScalar(.2);
+      (impactRing.material as THREE.MeshBasicMaterial).opacity = .72;
       burst.children.forEach(child => {
         child.visible = true;
         child.scale.setScalar(.75);
+        const material = (child as THREE.Mesh).material;
+        if (!Array.isArray(material)) material.opacity = 1;
       });
     };
     sparkBurst.current = playSpark;
@@ -628,6 +714,17 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
         if (actor.model && deathAt <= 0) actor.model.position.z = pulse > 0 ? -Math.sin(pulse * Math.PI) * .17 : 0;
       });
       for (const child of hearth.children) if (child.userData.phase) child.scale.y = .8 + Math.sin(t * 3 + child.userData.phase) * .22;
+      if (lights.current) {
+        const lightState = lights.current;
+        const warmFlicker = .94 + Math.sin(t * 3.1) * .035 + Math.sin(t * 8.7) * .018;
+        lightState.warm.intensity = Number(lightState.warm.userData.baseIntensity ?? lightState.warm.intensity) * warmFlicker;
+        lightState.table.intensity = Number(lightState.table.userData.baseIntensity ?? lightState.table.intensity) * (.97 + Math.sin(t * 2.2) * .025);
+        lightState.fire.intensity = Number(lightState.fire.userData.baseIntensity ?? lightState.fire.intensity) * (.86 + Math.sin(t * 5.2) * .12 + Math.sin(t * 11.4) * .05);
+        lightState.lanterns.forEach((light, index) => {
+          const base = Number(light.userData.baseIntensity ?? light.intensity);
+          light.intensity = base * (.94 + Math.sin(t * 3.7 + index * 1.7) * .045);
+        });
+      }
       for (const flake of snow.children) {
         if (!snow.visible) break;
         flake.position.y -= Number(flake.userData.speed) * delta;
@@ -653,6 +750,25 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
         });
         if (age > .62) burst.visible = false;
       }
+      if (impactRing.visible) {
+        const ringAge = performance.now() / 1000 - Number(impactRing.userData.startedAt ?? performance.now() / 1000);
+        const ringMaterial = impactRing.material as THREE.MeshBasicMaterial;
+        impactRing.scale.setScalar(.2 + ringAge * 3.8);
+        ringMaterial.opacity = Math.max(0, .72 - ringAge * 1.25);
+        if (ringAge > .62) impactRing.visible = false;
+      }
+      if (fxFlash.intensity > 0) {
+        const flashAge = performance.now() / 1000 - Number(fxFlash.userData.startedAt ?? performance.now() / 1000);
+        fxFlash.intensity = Math.max(0, 13 * (1 - flashAge / .12));
+      }
+      const moteAttribute = moteGeometry.getAttribute("position") as THREE.BufferAttribute;
+      for (let i = 0; i < moteCount; i++) {
+        const yIndex = i * 3 + 1;
+        motePositions[yIndex] -= moteSpeeds[i] * delta;
+        if (motePositions[yIndex] < .35) motePositions[yIndex] = 6.2 + Math.random() * .4;
+        motePositions[i * 3] += Math.sin(t * .35 + i) * delta * .006;
+      }
+      moteAttribute.needsUpdate = true;
       let coinMatricesChanged = false;
       for (let i = 0; i < coins.length; i++) {
         const coin = coins[i];
@@ -713,14 +829,27 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
       eyeMaterial.dispose();
       coinGeometry.dispose();
       coinMaterial.dispose();
+      moteGeometry.dispose();
+      moteMaterial.dispose();
+      glowTexture.dispose();
+      rug.geometry.dispose();
+      (rug.material as THREE.Material).dispose();
+      rugTrim.geometry.dispose();
+      (rugTrim.material as THREE.Material).dispose();
+      tableShadow.geometry.dispose();
+      (tableShadow.material as THREE.Material).dispose();
+      impactRing.geometry.dispose();
+      (impactRing.material as THREE.Material).dispose();
       (burst.children as THREE.Mesh[]).forEach(child => {
         child.geometry.dispose();
         (child.material as THREE.Material).dispose();
       });
+      lights.current?.glows.forEach(sprite => (sprite.material as THREE.Material).dispose());
       coinMesh.dispose();
       actors.current = [];
       burstRef.current = null;
       lights.current = null;
+      flashRef.current = null;
       timer.dispose();
       kit.dispose(scene);
       renderer.dispose();
@@ -890,18 +1019,38 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
     const preset = presets[room?.eventId ?? "quiet"] ?? presets.quiet;
     lighting.warm.color.setHex(room?.eventId === "blackout" || room?.eventId === "crosswind" ? 0x7895de : room?.eventId === "supply" ? 0x63e1cf : room?.eventId === "jackpot" ? 0xffce62 : 0xffae55);
     lighting.warm.intensity = preset.warm;
+    lighting.warm.userData.baseIntensity = preset.warm;
     lighting.room.intensity = room?.eventId === "blackout" ? 0 : 4;
     lighting.room.color.setHex(room?.eventId === "supply" ? 0x36b9a5 : room?.eventId === "crosswind" ? 0x597ce0 : room?.eventId === "jackpot" ? 0xe2a13e : 0x55d8ca);
+    lighting.table.color.setHex(room?.eventId === "blackout" ? 0x7d91ca : room?.eventId === "supply" ? 0x70ffe4 : room?.eventId === "jackpot" ? 0xffd26e : 0xffc46d);
+    lighting.table.intensity = room?.eventId === "blackout" ? .3 : preset.warm * .28 + 1.2;
+    lighting.table.userData.baseIntensity = lighting.table.intensity;
+    lighting.window.color.setHex(room?.eventId === "blackout" || room?.eventId === "static" || room?.eventId === "crosswind" ? 0x8db7ff : 0x6fa8ff);
+    lighting.window.intensity = room?.eventId === "blackout" ? 5.2 : room?.eventId === "static" ? 2.9 : 1.15;
     lighting.fill.intensity = preset.fill;
     lighting.moon.color.setHex(room?.eventId === "blackout" || room?.eventId === "static" || room?.eventId === "crosswind" ? 0x9abef2 : 0xffd59b);
     lighting.moon.intensity = preset.moon;
-    lighting.lanterns.forEach(light => { light.intensity = preset.lantern; });
+    lighting.lanterns.forEach(light => { light.intensity = preset.lantern; light.userData.baseIntensity = preset.lantern; });
     lighting.fire.intensity = room?.eventId === "blackout" ? 0 : room?.eventId === "spotlight" ? 1.8 : room?.eventId === "crosswind" ? 1.5 : 4.5;
+    lighting.fire.userData.baseIntensity = lighting.fire.intensity;
     lighting.lanternFlame.emissiveIntensity = preset.lantern > 0 ? 1.5 : 0;
     lighting.lanternFlame.color.setHex(preset.lantern > 0 ? 0xffbd58 : 0x202432);
     lighting.spotlight.intensity = preset.spotlight;
     lighting.spotlight.visible = preset.spotlight > 0;
     lighting.snow.visible = preset.snow;
+    lighting.glows.forEach((sprite, index) => {
+      const material = sprite.material as THREE.SpriteMaterial;
+      if (index < 3) {
+        material.color.setHex(room?.eventId === "blackout" || room?.eventId === "static" || room?.eventId === "crosswind" ? 0x9fc2ff : 0x76a9ff);
+        material.opacity = room?.eventId === "blackout" ? .2 : .105;
+      } else if (index < 5) {
+        material.opacity = preset.lantern > 0 ? .2 : 0;
+      } else if (index === 5) {
+        material.opacity = lighting.fire.intensity > 0 ? .16 : 0;
+      } else {
+        material.opacity = room?.eventId === "blackout" ? .035 : .075;
+      }
+    });
   }, [room?.eventId]);
   useEffect(() => {
     const lastId = logs.at(-1)?.id ?? "";
@@ -925,6 +1074,12 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
           actors.current[sourceIndex].root.userData.pulseAt = performance.now() / 1000;
           actors.current[sourceIndex].gun.userData.shotUntil = performance.now() / 1000 + .72;
           actors.current[sourceIndex].gun.userData.targetIndex = index;
+          const flash = flashRef.current;
+          if (flash) {
+            actors.current[sourceIndex].gun.getWorldPosition(flash.position);
+            flash.userData.startedAt = performance.now() / 1000;
+            flash.intensity = 13;
+          }
           setFocusedId("");
         }
         const target = room?.players[index];
