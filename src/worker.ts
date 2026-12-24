@@ -735,6 +735,22 @@ function resolveHit(room: RoomState, attacker: Seat, initialTarget: Seat): strin
 
   if (!live) {
     addLog(room, `${attacker.name} 对 ${initialTarget.name} 开火，打出空弹。`, "shot", shot(0));
+    if (initialTarget.id === attacker.id) {
+      if (Math.random() < 0.75) {
+        const before = attacker.health;
+        attacker.health = Math.min(healthCap(attacker), attacker.health + 1);
+        addLog(
+          room,
+          attacker.health > before
+            ? `${attacker.name} 朝自己开枪打出空弹，命运回响，恢复 1 点耐久。`
+            : `${attacker.name} 朝自己开枪打出空弹，回血触发，但耐久已满。`,
+          "item",
+          { type: "use", target: publicId(attacker) },
+        );
+      } else {
+        addLog(room, `${attacker.name} 朝自己开枪打出空弹，但 75% 回血判定未触发。`, "event");
+      }
+    }
     if (hasTalent(attacker, "lucky") && !attacker.luckyBlankUsed) {
       attacker.luckyBlankUsed = true;
       if (Math.random() < 0.5 && drawItem(attacker)) {
@@ -1533,8 +1549,8 @@ export class GameRoom {
 
         if (input.type === "action") {
           if (input.action === "fire") {
-            const target = room.players.find((entry) => publicId(entry) === input.targetId && entry.health > 0 && entry.id !== player.id);
-            if (!target) throw new Error("请选择一位存活的对手。");
+            const target = room.players.find((entry) => publicId(entry) === input.targetId && entry.health > 0);
+            if (!target) throw new Error("请选择一位存活玩家。");
             resolveFireAction(room, player, target);
             advanceTurn(room);
             await transaction.put("room", room);
