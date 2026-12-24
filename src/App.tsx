@@ -1173,33 +1173,45 @@ function TavernScene({ room, self, logs, secondsLeft, onAim }: { room: PublicRoo
   const targetPlayer = room?.players.find(player => player.id === focusedId);
   const usedItem = fx?.type === "use" ? ITEMS.find(item => fx.text.includes(item.name)) : undefined;
   const selfShotEffect = fx?.type === "use" && fx.text.includes("朝自己开枪");
+  const selfShotRecovered = selfShotEffect && (fx.text.includes("恢复 1 点") || fx.text.includes("回血触发"));
+  const shotTarget = fx?.type === "shot" ? room?.players.find(player => player.id === fx.target) : undefined;
   const callout = fx
     ? fx.type === "shot"
       ? {
           kind: fx.live ? "live" : "blank",
-          eyebrow: fx.live ? "SHOT RESOLVED" : "EMPTY CHAMBER",
-          title: fx.live ? (room?.players.find(player => player.id === fx.target)?.health === 0 ? "淘汰" : fx.damage > 0 ? "实弹命中" : "命中拦截") : "空弹",
-          detail: fx.text,
+          eyebrow: fx.live ? "砰！枪响了" : "咔哒，空的",
+          title: fx.live ? (shotTarget?.health === 0 ? "倒下了！" : fx.damage > 0 ? "打中了！" : "被挡住了") : "这枪没装实弹",
+          detail: fx.live
+            ? fx.damage > 0
+              ? `${shotTarget?.name ?? "对方"}掉了 ${fx.damage} 点血`
+              : `${shotTarget?.name ?? "对方"}把这一枪挡下来了`
+            : "没人掉血，先松口气",
         }
       : {
           kind: usedItem ? `item-${usedItem.id}` : fx.type,
-          eyebrow: selfShotEffect ? "SELF SHOT / 75%" : usedItem ? `ITEM / ${usedItem.name}` : fx.type === "loot" ? "SUPPLY FOUND" : fx.type === "focus" ? "CROSSFIRE RESPONSE" : "ITEM TRIGGERED",
-          title: selfShotEffect ? "空弹回血判定" : usedItem?.name ?? (fx.type === "loot" ? "补给入手" : fx.type === "focus" ? "集火反应" : "道具发动"),
-          detail: fx.text,
+          eyebrow: selfShotEffect ? "自己来一枪" : usedItem ? `道具：${usedItem.name}` : fx.type === "loot" ? "捡到好东西" : fx.type === "focus" ? "大家都盯上他了" : "效果触发",
+          title: selfShotEffect
+            ? selfShotRecovered
+              ? fx.text.includes("耐久已满") ? "回血触发了，但血已满" : "运气不错，回了 1 点血"
+              : "可惜，这次没回上"
+            : usedItem?.name ?? (fx.type === "loot" ? "拿到一件新道具" : fx.type === "focus" ? "集火反应来了" : "有东西生效了"),
+          detail: selfShotEffect
+            ? selfShotRecovered ? "空弹有 75% 概率回血，这次吃到了" : "空弹有 75% 概率回血，这次没吃到"
+            : fx.type === "loot" ? "手气不错，背包里多了一件东西" : fx.text,
         }
     : room?.phase === "playing"
       ? targetPlayer && activePlayer?.id === self?.id
-        ? { kind: "aim", eyebrow: "FIRE CONTROL", title: `目标锁定 · ${targetPlayer.name}`, detail: "枪口已对准，点击开火确认" }
+        ? { kind: "aim", eyebrow: "瞄准好了", title: `就他了，瞄准 ${targetPlayer.name}`, detail: "点一下开枪，也可以换个人" }
         : activePlayer?.id === self?.id
-          ? { kind: "turn", eyebrow: `ROUND ${String(room.round).padStart(2, "0")}`, title: "轮到你行动", detail: "选择目标开枪，或重新装弹；道具可单独使用" }
+          ? { kind: "turn", eyebrow: `第 ${String(room.round).padStart(2, "0")} 轮`, title: "到你了，选个人开一枪", detail: "点别人开枪，点自己试试空弹回血，也能重新装弹" }
           : activePlayer
-            ? { kind: "watch", eyebrow: `ROUND ${String(room.round).padStart(2, "0")}`, title: `${activePlayer.name} 行动中`, detail: "留意枪口与桌面上的弹道变化" }
+            ? { kind: "watch", eyebrow: `第 ${String(room.round).padStart(2, "0")} 轮`, title: `${activePlayer.name} 正在出手`, detail: "看好枪口，下一声可能就是砰！" }
             : null
       : null;
   return <div className="tavern" ref={host}>
     <div className="scene-vignette" />
     <div ref={eventBanner} className={`event-banner ${room ? "in-room" : ""} ${room?.eventId ?? "quiet"} ${fx ? "event-pulse" : ""}`}>
-      <div className="event-kicker"><Sparkles size={15} />{room?.phase === "playing" ? `第 ${String(room.round).padStart(2, "0")} 轮 · 轮次事件` : "MIDNIGHT TAVERN · ROUND RULE"}</div>
+      <div className="event-kicker"><Sparkles size={15} />{room?.phase === "playing" ? `第 ${String(room.round).padStart(2, "0")} 轮 · 今晚的规矩` : "MIDNIGHT TAVERN · ROUND RULE"}</div>
       <strong>{room ? event.name : "午夜酒馆"}</strong>
       <small>{room ? event.description : "3–8 位夜客围桌入席，等待今晚的第一声枪响。"}</small>
     </div>
@@ -1281,7 +1293,7 @@ function App() {
       window.removeEventListener("keydown", closeOnEscape);
     };
   }, [logsOpen]);
-  const action = (kind: "fire" | "reload") => { if (kind === "fire") { if (!aim) return showToast("先点击一位玩家，可以选择自己"); send({ type: "action", action: "fire", targetId: aim }); } else send({ type: "action", action: "reload" }); setAim(""); setTargetItem(""); };
+  const action = (kind: "fire" | "reload") => { if (kind === "fire") { if (!aim) return showToast("先点个人，自己也能选"); send({ type: "action", action: "fire", targetId: aim }); } else send({ type: "action", action: "reload" }); setAim(""); setTargetItem(""); };
   const logCount = visibleLogs.length;
   return <main className="game-shell"
     onPointerDownCapture={unlockSounds}
@@ -1293,7 +1305,7 @@ function App() {
       if (!logsOpen && start >= window.innerWidth - 24 && start - end > 72) setLogsOpen(true);
       else if (logsOpen && end - start > 72) setLogsOpen(false);
     }}>
-    <TavernScene room={room} self={self} logs={visibleLogs} secondsLeft={left} onAim={id => { if (id === self?.id && targetItem) { showToast("这个道具需要选择其他角色"); return false; } if (targetItem) { send({ type: "use_item", itemId: targetItem, targetId: id }); setTargetItem(""); setAim(""); } else setAim(id); return true; }} />
+    <TavernScene room={room} self={self} logs={visibleLogs} secondsLeft={left} onAim={id => { if (id === self?.id && targetItem) { showToast("这个道具得对别人用"); return false; } if (targetItem) { send({ type: "use_item", itemId: targetItem, targetId: id }); setTargetItem(""); setAim(""); } else setAim(id); return true; }} />
     <div className="ui-layer"><header className="topbar"><div className="brand-chip"><span className="sigil">✦</span><div><b>MIDNIGHT CHAMBER</b><small>午夜弹局 · 私桌</small></div></div>{room ? <div className="topbar-tools"><button className="log-toggle" aria-label={logsOpen ? "关闭战况日志" : "打开战况日志"} aria-expanded={logsOpen} aria-controls="battle-log" onClick={() => setLogsOpen(value => !value)}><ScrollText size={16} /><span>战况日志</span><b>{logCount}</b></button><div className="room-chip"><LockKeyhole size={13} />{room.code}<button onClick={copy} title="复制邀请链接" aria-label="复制邀请链接"><Copy size={14} /></button></div></div> : <div className="status-chip"><span />离线演示场</div>}</header>
     {!room && <section className="home-dock">
       <div className="home-heading"><span className="eyebrow"><Flame size={13} />PRIVATE TABLE / 03-08</span><strong>今晚开局</strong></div>
@@ -1309,7 +1321,7 @@ function App() {
     {(isInitialDraft || isBonusDraft) && self && <div className="talent-draft"><div className="draft-note"><Sparkles size={18} /><div><b>{isBonusDraft ? "灵感迸发：选择额外天赋" : self.talentId ? `已选定「${TALENTS.find(t => t.id === self.talentId)?.name}」` : "从三张天赋中选一张"}</b><small>{isBonusDraft ? "仅本次选择对其他玩家保密" : self.talentId ? "等其他夜客完成选择，随后开始牌局" : "点选后立即锁定 · 只有你能看见这组三选一"}</small></div><span className="draft-status">{self.talentId && !isBonusDraft ? "已锁定" : "待选择"}</span></div><div className="talent-row">{self.talentChoices.map((id, i) => { const t = TALENTS.find(x => x.id === id)!; const chosen = !isBonusDraft && self.talentId === id; return <button key={id} className={`talent-card ${chosen ? "chosen" : ""}`} disabled={!!self.talentId && !isBonusDraft} onClick={() => send({ type: "choose_talent", talentId: id })}><span>天赋 0{i + 1}</span><strong>{t.name}</strong><p>{t.description}</p><i>{chosen ? <Check size={19} /> : <Sparkles size={18} />}</i><b>{chosen ? "已选定" : "点此选择"}</b></button>; })}</div></div>}
     {room.phase === "playing" && <div className={`action-dock ${canAct ? "is-your-turn" : ""}`}>
       <div className={`turn-readout ${canAct ? "your-turn" : ""}`}>
-        <span className="eyebrow"><Crosshair size={15} />{room.talentDraftPlayerId ? "额外天赋选择中" : canAct ? "轮到你行动" : current ? `${current.name} 行动中` : "等待同步"}</span>
+        <span className="eyebrow"><Crosshair size={15} />{room.talentDraftPlayerId ? "有人在挑额外天赋" : canAct ? "到你了" : current ? `等 ${current.name} 出手` : "等一下，正在同步"}</span>
         <strong>{left}<small>秒</small></strong>
         <span className="ammo-readout"><b className="live-count">实弹 {self?.liveRemaining ?? 0}</b><b className="blank-count">空弹 {self?.blankRemaining ?? 0}</b>{self?.nextBullet !== null && self?.nextBullet !== undefined && <b className={self.nextBullet ? "live-count" : "blank-count"}>下发 {self.nextBullet ? "实弹" : "空弹"}</b>}</span>
         {!!self?.activeEffects.length && <div className="active-effects" aria-label="当前生效的天赋和道具"><small>当前效果</small><div>{self.activeEffects.map(effect => <span key={effect.id} className={`effect-chip is-${effect.category}`} title={effect.description}><i>{effect.source === "talent" ? "天赋" : "道具"}</i><b>{effect.name}</b></span>)}</div></div>}
@@ -1325,12 +1337,12 @@ function App() {
               setTargetItem(value => value === id ? "" : id);
               setAim("");
             } else send({ type: "use_item", itemId: id });
-          }} title={item.description}><span>{item.mark}</span><small>{item.name}</small><em className="item-role">{itemRoleLabel(role)}</em><i>{targetItem === id ? "已激活：点选目标" : item.description}</i></button>;
+          }} title={item.description}><span>{item.mark}</span><small>{item.name}</small><em className="item-role">{itemRoleLabel(role)}</em><i>{targetItem === id ? "点一位对手就能用" : item.description}</i></button>;
         })}{self?.items.length === 0 && <p className="empty-items">暂无道具</p>}</div>
       </div>
       <div className="action-area">
-        <div className={`target-guide ${targetItem ? "is-arming" : selected ? selected.id === self?.id ? "has-self-target" : "has-target" : ""}`}>{targetItem ? `${targetItemName}已激活：点选一位对手` : room.talentDraftPlayerId ? "等待额外天赋选择完成" : selected ? `目标锁定：${selected.name}${selected.id === self?.id ? " · 空弹有 75% 概率回血" : ""}` : canAct ? "点选任意玩家开枪，点自己可尝试空弹回血" : spectator ? "观战中 · 行动同步显示" : "等待当前夜客完成行动"}</div>
-        <div className="action-buttons"><button disabled={!canAct || !!targetItem} className="fire-button" onClick={() => action("fire")}><Crosshair size={18} />{selected ? `向 ${selected.name} 开火` : "选择目标开火"}</button><button disabled={!canAct || !!targetItem} onClick={() => action("reload")} title="消耗剩余弹药，重新装入三发实弹和三发空弹"><RotateCw size={17} />重新装弹</button></div>
+        <div className={`target-guide ${targetItem ? "is-arming" : selected ? selected.id === self?.id ? "has-self-target" : "has-target" : ""}`}>{targetItem ? `${targetItemName}准备好了，点一位对手` : room.talentDraftPlayerId ? "等额外天赋选完再动" : selected ? `准备打 ${selected.name}${selected.id === self?.id ? " · 空弹有 75% 概率回血" : ""}` : canAct ? "点个人开枪，点自己试试空弹回血" : spectator ? "旁观中，看看他们怎么打" : "等对方操作..."}</div>
+        <div className="action-buttons"><button disabled={!canAct || !!targetItem} className="fire-button" onClick={() => action("fire")}><Crosshair size={18} />{selected ? `朝 ${selected.name} 开枪` : "先选个人开枪"}</button><button disabled={!canAct || !!targetItem} onClick={() => action("reload")} title="消耗剩余弹药，重新装入三发实弹和三发空弹"><RotateCw size={17} />重新装弹</button></div>
       </div>
     </div>}
     {room.phase === "ended" && <div className="ended-dock"><Sparkles size={18} /><b>最后一位夜客是 {room.players.find(p => p.id === room.winnerId)?.name ?? "无人"}</b><button onClick={() => send({ type: "start" })}><RotateCw size={15} />再来一局</button></div>}</section>}
