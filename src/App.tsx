@@ -1,0 +1,945 @@
+import {
+  ArrowRight, Check, Copy, Crosshair, DoorOpen, Eye, Flame, Ghost,
+  Link2, LockKeyhole, RotateCw, ScrollText, Sparkles, Timer, Users, X, Zap,
+} from "lucide-react";
+import * as THREE from "three";
+import { useCallback, useEffect, useRef, useState } from "react";
+import characters from "./data/characters.json";
+import { ITEMS, ROUND_EVENTS, TALENTS, type ClientMessage, type Effect, type LogEntry, type PublicRoom, type RoomMessage, type SelfState } from "./shared";
+import { adventurer, inks, Kit, positions, revolver } from "./voxels";
+
+const ROOM_KEY_PREFIX = "midnight-chamber:room:";
+const SHOWCASE_KEYS = ["Amiya", "Texas", "Exusiai", "Ch'en"]
+  .map(name => characters.find(character => character.nameEn === name)?.key)
+  .filter((key): key is string => Boolean(key));
+function token() { return [...crypto.getRandomValues(new Uint8Array(24))].map(b => b.toString(16).padStart(2, "0")).join(""); }
+function guestName() { return `夜客-${token().slice(0, 4).toUpperCase()}`; }
+function roomFromUrl() { return new URLSearchParams(location.search).get("room")?.toUpperCase() ?? ""; }
+function roomToken(code: string) { return localStorage.getItem(`${ROOM_KEY_PREFIX}${code}`); }
+type Fx = Effect & { key: string; text: string };
+type Actor = ReturnType<typeof adventurer> & {
+  model: THREE.Object3D | null;
+  mixer: THREE.AnimationMixer | null;
+  rigAction: THREE.AnimationAction | null;
+  poseBones: Array<{ bone: THREE.Bone; restZ: number; sway: number }>;
+  requestId: number;
+  focusRing: THREE.Mesh;
+  closedEyes: THREE.Group;
+  gun: THREE.Group;
+  gunModel: THREE.Group;
+  gunRest: THREE.Vector3;
+  gunRestYaw: number;
+};
+type CoinBody = {
+  active: boolean;
+  age: number;
+  settledAt: number;
+  bounces: number;
+  position: THREE.Vector3;
+  velocity: THREE.Vector3;
+  rotation: THREE.Vector3;
+  spin: THREE.Vector3;
+};
+
+function characterByKey(key?: string) {
+  return characters.find(character => character.key === key);
+}
+
+function logTextParts(text: string, players: PublicRoom["players"]) {
+  const names = [...new Set(players.map(player => player.name).filter(Boolean))].sort((a, b) => b.length - a.length);
+  const itemNames = ITEMS.map(item => item.name).sort((a, b) => b.length - a.length);
+  const choices = [...new Set([...names, ...itemNames])];
+  const escaped = choices.map(value => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const pattern = new RegExp(`(第\\s*\\d+\\s*轮|\\d+\\s*点(?:耐久|伤害)|${escaped.join("|")})`, "g");
+  return text.split(pattern).filter(Boolean).map((part, index) => {
+    if (/^第\s*\d+\s*轮$/.test(part)) return <strong className="log-mark log-round" key={`${part}-${index}`}>{part}</strong>;
+    if (/^\d+\s*点(?:耐久|伤害)$/.test(part)) return <strong className="log-mark log-damage" key={`${part}-${index}`}>{part}</strong>;
+    const playerIndex = players.findIndex(player => player.name === part);
+    if (playerIndex >= 0) return <strong className="log-mark log-player" key={`${part}-${index}`} style={{ color: inks[playerIndex] }}>{part}</strong>;
+    if (itemNames.includes(part)) return <strong className="log-mark log-item" key={`${part}-${index}`}>{part}</strong>;
+    return <span key={`${part}-${index}`}>{part}</span>;
+  });
+}
+
+function disposeAvatar(root: THREE.Object3D) {
+  const materials = new Set<THREE.Material>();
+  const textures = new Set<THREE.Texture>();
+  root.traverse(object => {
+    if (!(object instanceof THREE.Mesh)) return;
+    object.geometry.dispose();
+    for (const material of Array.isArray(object.material) ? object.material : [object.material]) materials.add(material);
+  });
+  for (const material of materials) {
+    for (const value of Object.values(material)) if (value instanceof THREE.Texture) textures.add(value);
+    material.dispose();
+  }
+  for (const texture of textures) texture.dispose();
+}
+
+function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; self: SelfState | null; logs: LogEntry[]; onAim: (id: string) => boolean }) {
+  const host = useRef<HTMLDivElement>(null);
+  const [fx, setFx] = useState<Fx | null>(null);
+  const [focusedId, setFocusedId] = useState("");
+  const lastLog = useRef("");
+  const healthHistory = useRef(new Map<string, number>());
+  const coinBurst = useRef<(index: number, count: number, seed: string) => void>(() => {});
+  const clearCoinField = useRef<() => void>(() => {});
+  const sparkBurst = useRef<(index: number, seed: string) => void>(() => {});
+  const tagNodes = useRef(new Map<string, HTMLButtonElement>());
+  const coinGameKey = useRef("");
+  const canTarget = !!(room?.phase === "playing" && self && room.turnPlayerId === self.id);
+  const active = useRef({ room, onAim, canTarget });
+  active.current = { room, onAim, canTarget };
+  const actors = useRef<Actor[]>([]);
+  const burstRef = useRef<THREE.Group | null>(null);
+  const lights = useRef<{
+    warm: THREE.PointLight;
+    room: THREE.PointLight;
+    fill: THREE.HemisphereLight;
+    moon: THREE.DirectionalLight;
+    lanterns: THREE.PointLight[];
+    spotlight: THREE.SpotLight;
+    fire: THREE.PointLight;
+    snow: THREE.Group;
+    lanternFlame: THREE.MeshStandardMaterial;
+  } | null>(null);
+  const aimState = useRef({ shooterId: "", targetId: "", enabled: false });
+  aimState.current = { shooterId: room?.turnPlayerId ?? "", targetId: focusedId, enabled: room?.phase === "playing" };
+  const displayKeys = room && room.phase !== "lobby"
+    ? room.players.slice(0, 4).map(player => player.characterKey ?? "")
+    : SHOWCASE_KEYS;
+  const displaySignature = displayKeys.join("|");
+  useEffect(() => {
+    if (!host.current) return;
+    const container = host.current, scene = new THREE.Scene();
+    const tableOffsetZ = .82;
+    scene.background = new THREE.Color(0x17191d); scene.fog = new THREE.Fog(0x17191d, 20, 40);
+    const camera = new THREE.PerspectiveCamera(35, 1, .1, 100);
+    const cameraTarget = new THREE.Vector3(0, 1.7, 0);
+    const cameraAzimuth = .22;
+    let cameraDistance = 17.8;
+    let cameraHeight = 12.6;
+    const placeCamera = () => {
+      camera.position.set(Math.sin(cameraAzimuth) * cameraDistance, cameraHeight, Math.cos(cameraAzimuth) * cameraDistance);
+      camera.lookAt(cameraTarget);
+    };
+    const renderer = new THREE.WebGLRenderer({ antialias: false }); renderer.setPixelRatio(Math.min(devicePixelRatio, 1.5)); renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap; renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = .92; container.appendChild(renderer.domElement);
+    const resize = () => {
+      const w = container.clientWidth || innerWidth, h = container.clientHeight || innerHeight;
+      const portrait = w / h < .82;
+      renderer.setPixelRatio(Math.min(devicePixelRatio, portrait ? 1.2 : 1.5));
+      renderer.toneMappingExposure = portrait ? 1 : .92;
+      renderer.setSize(w, h, false);
+      camera.aspect = w / h;
+      camera.fov = portrait ? 54 : 35;
+      cameraDistance = portrait ? 20 : 17.8;
+      cameraHeight = portrait ? 15.5 : 12.6;
+      const fog = scene.fog as THREE.Fog;
+      fog.near = portrait ? 30 : 20;
+      fog.far = portrait ? 56 : 40;
+      placeCamera();
+      camera.updateProjectionMatrix();
+    };
+    resize(); addEventListener("resize", resize);
+    const kit = new Kit();
+    const portrait = innerWidth / innerHeight < .82;
+    const fill = new THREE.HemisphereLight(0xffe5c3, 0x3d5152, portrait ? 3.1 : 2.2); scene.add(fill);
+    const moon = new THREE.DirectionalLight(0xffd59b, 2.2); moon.position.set(-8, 16, 9); moon.castShadow = true;
+    moon.shadow.mapSize.set(1536, 1536); moon.shadow.camera.left = -12; moon.shadow.camera.right = 12; moon.shadow.camera.top = 12; moon.shadow.camera.bottom = -12; moon.shadow.bias = -.0003; moon.shadow.radius = 3; scene.add(moon);
+    const lamp = new THREE.PointLight(0xffae55, 5, 15, 2); lamp.position.set(0, 7, 1); scene.add(lamp);
+    const lamp2 = new THREE.PointLight(0x55d8ca, 2.4, 15, 2); lamp2.position.set(0, 4, -5.8); scene.add(lamp2);
+    const lanterns = [-8.1, 8.1].map(x => {
+      const lantern = new THREE.PointLight(0xffb04d, 3, 12, 2);
+      lantern.position.set(x, 5.5, -7.55);
+      scene.add(lantern);
+      return lantern;
+    });
+    const lanternFlame = new THREE.MeshStandardMaterial({ color: 0xffbd58, emissive: 0xff6d28, emissiveIntensity: 1.5, roughness: .4 });
+    const fireLight = new THREE.PointLight(0xff6a2c, 2.8, 9, 2);
+    fireLight.position.set(7.2, 2.2, -3.1);
+    scene.add(fireLight);
+    const spotlight = new THREE.SpotLight(0xffe3a0, 0, 22, Math.PI / 8, .55, 1.2);
+    spotlight.position.set(0, 8, 0);
+    spotlight.target.position.set(0, 1.5, 0);
+    spotlight.castShadow = true;
+    scene.add(spotlight, spotlight.target);
+    lights.current = { warm: lamp, room: lamp2, fill, moon, lanterns, spotlight, fire: fireLight, snow: new THREE.Group(), lanternFlame };
+    const mat = (color: number, rough = 1, metal = 0) => new THREE.MeshStandardMaterial({ color, roughness: rough, metalness: metal });
+    const cube = new THREE.BoxGeometry(1, 1, 1);
+    const addBox = (pos: [number, number, number], scale: [number, number, number], color: number, parent: THREE.Object3D = scene, material?: THREE.Material) => { const mesh = new THREE.Mesh(cube, material ?? mat(color)); mesh.position.set(...pos); mesh.scale.set(...scale); mesh.castShadow = true; mesh.receiveShadow = true; parent.add(mesh); return mesh; };
+    addBox([0, -.55, 0], [18, .4, 17], 0x3a3538);
+    addBox([0, -.32, 0], [10.4, .045, 10.4], 0x57363a);
+    addBox([0, -.29, 0], [9.9, .025, 9.9], 0x68423f);
+    const windowCenters = [-5.6, 0, 5.6];
+    const windowWidth = 3.15, windowBottom = 1.85, windowTop = 6.25;
+    const wallRanges: [number, number][] = [[-9, -7.175], [-4.025, -1.575], [1.575, 4.025], [7.175, 9]];
+    for (const [left, right] of wallRanges) addBox([(left + right) / 2, 3.9, -8.35], [right - left, 7.2, .24], 0x583a3b);
+    addBox([0, windowBottom / 2, -8.35], [18, windowBottom, .24], 0x60403e);
+    addBox([0, (windowTop + 7.5) / 2, -8.35], [18, 7.5 - windowTop, .24], 0x60403e);
+    const skyMat = new THREE.MeshBasicMaterial({ color: 0x142642 });
+    const glassMat = new THREE.MeshStandardMaterial({ color: 0x527698, roughness: .24, metalness: .3, transparent: true, opacity: .2, depthWrite: false });
+    for (const x of windowCenters) {
+      const middle = (windowBottom + windowTop) / 2;
+      addBox([x, middle, -8.49], [windowWidth - .2, windowTop - windowBottom - .16, .035], 0x142642, scene, skyMat);
+      addBox([x, middle, -8.39], [windowWidth - .34, windowTop - windowBottom - .3, .035], 0x527698, scene, glassMat);
+      for (let k = 0; k < 7; k++) {
+        const offset = -1.25 + k * .42, height = .35 + (k % 3) * .23;
+        addBox([x + offset, windowBottom + height / 2, -8.445], [.35, height, .055], k % 2 ? 0x101d38 : 0x172442, scene, new THREE.MeshBasicMaterial({ color: k % 2 ? 0x101d38 : 0x172442 }));
+        if (k === 2 || k === 5) addBox([x + offset + .05, windowBottom + height + .12, -8.435], [.08, .12, .05], 0xe8a75b, scene, new THREE.MeshBasicMaterial({ color: 0xe8a75b }));
+      }
+      for (const side of [-1, 1]) addBox([x + side * (windowWidth / 2), middle, -8.15], [.16, windowTop - windowBottom + .12, .2], 0x9b633d);
+      for (const y of [windowBottom, windowTop]) addBox([x, y, -8.15], [windowWidth + .16, .19, .2], 0xb87843);
+      addBox([x, middle, -8.13], [.12, windowTop - windowBottom, .2], 0x8b593b);
+      addBox([x, middle, -8.12], [windowWidth, .1, .2], 0x8b593b);
+      addBox([x, windowBottom - .16, -8.01], [windowWidth + .42, .21, .4], 0xc68a4e);
+    }
+    const sideCenters = [-5.55, -1.85, 1.85, 5.55], sideWidth = 2.8;
+    const sideRanges: [number, number][] = [[-8.25, -6.95], [-4.15, -3.25], [-.45, .45], [3.25, 4.15], [6.95, 8.25]];
+    for (const side of [-1, 1]) {
+      const wallX = side * 8.8;
+      for (const [start, end] of sideRanges) addBox([wallX, 3.9, (start + end) / 2], [.24, 7.2, end - start], 0x583a3b);
+      addBox([wallX, windowBottom / 2, 0], [.24, windowBottom, 16.5], 0x60403e);
+      addBox([wallX, (windowTop + 7.5) / 2, 0], [.24, 7.5 - windowTop, 16.5], 0x60403e);
+      for (const z of sideCenters) {
+        const middle = (windowBottom + windowTop) / 2;
+        addBox([side * 9.02, middle, z], [.035, windowTop - windowBottom - .12, sideWidth - .16], 0x112340, scene, new THREE.MeshBasicMaterial({ color: 0x112340 }));
+        addBox([side * 8.98, middle, z], [.035, windowTop - windowBottom - .25, sideWidth - .28], 0x527698, scene, glassMat);
+        for (let k = 0; k < 4; k++) {
+          const offset = -.95 + k * .62, height = .32 + (k % 3) * .2;
+          addBox([side * 8.94, windowBottom + height / 2, z + offset], [.05, height, .4], k % 2 ? 0x101d38 : 0x172442, scene, new THREE.MeshBasicMaterial({ color: k % 2 ? 0x101d38 : 0x172442 }));
+        }
+        for (const end of [-1, 1]) addBox([side * 8.62, middle, z + end * sideWidth / 2], [.2, windowTop - windowBottom + .12, .16], 0x9b633d);
+        for (const y of [windowBottom, windowTop]) addBox([side * 8.62, y, z], [.2, .19, sideWidth + .16], 0xb87843);
+        addBox([side * 8.61, middle, z], [.2, .12, sideWidth], 0x8b593b);
+        addBox([side * 8.48, windowBottom - .16, z], [.4, .21, sideWidth + .38], 0xc68a4e);
+      }
+    }
+    const moonMat = new THREE.MeshBasicMaterial({ color: 0xd6e8ff });
+    addBox([-6.3, 5.45, -8.43], [.54, .54, .04], 0xd6e8ff, scene, moonMat);
+    for (const [x, y] of [[-4.9, 5.45], [-6.8, 4.4], [-5.2, 3.55], [-.7, 5.35], [.85, 3.55], [4.8, 3.5], [5.2, 5.4], [6.4, 4.1]]) {
+      addBox([x, y, -8.43], [.08, .08, .04], 0xbddcff, scene, new THREE.MeshBasicMaterial({ color: 0xbddcff }));
+    }
+    for (const x of [-8.1, 8.1]) {
+      addBox([x, 6.05, -7.55], [.16, 1.2, .16], 0x704432);
+      addBox([x, 5.55, -7.55], [.5, .18, .48], 0x9c572f);
+      addBox([x, 5.04, -7.55], [.34, .72, .34], 0xffbd58, scene, lanternFlame);
+      addBox([x, 4.57, -7.55], [.5, .14, .48], 0x8b4d35);
+    }
+    addBox([0, 1.25, -6.9], [7.6, 1.6, 1.3], 0x61332b);
+    addBox([0, 2.12, -6.9], [7.95, .19, 1.48], 0xd28a43);
+    addBox([0, 2.33, -6.9], [7.66, .12, 1.25], 0x914e32);
+    for (let x = -3.3; x <= 3.3; x += .66) { addBox([x, 1.27, -6.23], [.11, 1.36, .04], 0x9f6037); addBox([x, .71, -6.19], [.12, .085, .045], 0xe0a456); }
+    for (let row = 0; row < 2; row++) {
+      for (const x of [-2.7, 2.7]) {
+        addBox([x, 3.28 + row * 1.02, -7.62], [2.22, .14, .66], 0x9c613b);
+      }
+      for (let k = 0; k < 6; k++) {
+        const colors = [0x47b0aa, 0xe57e42, 0x9f72d2, 0xd6c75f, 0x56a0e6];
+        const side = k < 3 ? -1 : 1, local = (k % 3) - 1;
+        const x = side * 2.7 + local * .6;
+        const bottle = addBox([x, 3.73 + row * 1.02, -7.72], [.3, .78 + (k % 3) * .1, .27], colors[(k + row * 2) % colors.length], scene, mat(colors[(k + row * 2) % colors.length], .28, .15));
+        bottle.rotation.z = ((k % 3) - 1) * .06;
+        addBox([x, 4.05 + row * 1.02, -7.72], [.16, .13, .16], 0xe3b75f);
+      }
+    }
+    addBox([-7.5, 2.1, -6.9], [1.3, 3.2, 1.2], 0x452b2c); addBox([-7.5, 3.75, -6.9], [1.6, .18, 1.55], 0xc58a43);
+    for (let k = 0; k < 5; k++) addBox([-7.95 + (k % 3) * .42, 4.16 + Math.floor(k / 3) * .46, -6.9], [.22, .62, .22], [0x47b0aa, 0xe57e42, 0x9f72d2, 0xd6c75f, 0x56a0e6][k], scene, mat([0x47b0aa, 0xe57e42, 0x9f72d2, 0xd6c75f, 0x56a0e6][k], .28, .15));
+    const hearth = addBox([7.2, 1.5, -3.2], [2.5, 3, 1.2], 0x3a2934);
+    for (let k = 0; k < 5; k++) addBox([6.45 + (k % 3) * .65, 2.45 + Math.floor(k / 3) * .6, -3.84], [.52, .52, .28], 0x7f4b3b);
+    addBox([7.2, 1.15, -3.92], [1.55, .55, .13], 0x171723);
+    for (let k = 0; k < 9; k++) { const ember = addBox([6.6 + Math.random() * 1.2, 1.47 + Math.random() * 1.1, -3.8], [.12 + Math.random() * .14, .5 + Math.random() * .8, .12], k % 2 ? 0xffb23f : 0xf0522b); ember.userData.phase = Math.random() * 10; }
+    const snow = lights.current!.snow;
+    const snowGeometry = new THREE.BoxGeometry(.055, .055, .055);
+    const snowMaterial = new THREE.MeshBasicMaterial({ color: 0xd8ecff, transparent: true, opacity: .9 });
+    for (let k = 0; k < (portrait ? 52 : 84); k++) {
+      const flake = new THREE.Mesh(snowGeometry, snowMaterial);
+      const window = Math.floor(Math.random() * 7);
+      if (window < 3) {
+        const x = windowCenters[window] + (Math.random() - .5) * 2.7;
+        flake.position.set(x, windowBottom + .15 + Math.random() * (windowTop - windowBottom - .3), -8.22);
+      } else {
+        const side = window < 5 ? -1 : 1, z = sideCenters[Math.floor(Math.random() * sideCenters.length)] + (Math.random() - .5) * 2.4;
+        flake.position.set(side * 8.72, windowBottom + .15 + Math.random() * (windowTop - windowBottom - .3), z);
+        flake.userData.side = side;
+      }
+      flake.userData.side ??= 0;
+      flake.userData.drift = Math.random() * 10;
+      flake.userData.speed = .3 + Math.random() * .55;
+      snow.add(flake);
+    }
+    snow.visible = false;
+    scene.add(snow);
+    const table = new THREE.Group(); table.position.z = tableOffsetZ; scene.add(table);
+    addBox([0, .76, 0], [3.25, .65, 3.25], 0x53383a, table); addBox([0, .38, 0], [4.1, .18, 4.1], 0x493438, table);
+    addBox([0, 1.18, 0], [5.25, .34, 5.25], 0x593238, table);
+    addBox([0, 1.42, 0], [5, .2, 5], 0xb8773c, table);
+    addBox([0, 1.56, 0], [4.72, .12, 4.72], 0x25766e, table);
+    for (const angle of Array.from({ length: 8 }, (_, k) => k * Math.PI / 4)) addBox([Math.cos(angle) * 2.42, 1.64, Math.sin(angle) * 2.42], [.12, .12, .12], 0xf1c96f, table, mat(0xf1c96f, .3, .8));
+    for (let k = 0; k < 4; k++) { addBox([-1.45 + k * .95, 1.68, -.28 + (k % 2) * .08], [.7, .06, .95], k % 2 ? 0xf2dfbd : 0xefe5cc, table); addBox([-1.3 + k * .95, 1.72, -.22 + (k % 2) * .08], [.18, .025, .65], [0xc85848, 0x3a6ab8, 0xc85848, 0x3a6ab8][k], table); }
+    for (let k = 0; k < 5; k++) addBox([1.05 + (k % 2) * .22, 1.68 + Math.floor(k / 2) * .07, .58], [.34, .05, .34], [0xd14f46, 0x4bc1b3, 0xd4aa48][k % 3], table);
+    const eyeGeometry = new THREE.BoxGeometry(.2, .035, .035);
+    const eyeMaterial = new THREE.MeshBasicMaterial({ color: 0x211719, depthTest: false });
+    actors.current = [0, 1, 2, 3].map(i => {
+      const seat = adventurer(scene, kit, i);
+      const [x, z] = positions[i];
+      const gun = new THREE.Group();
+      const gunModel = new THREE.Group();
+      gunModel.rotation.x = Math.PI / 2;
+      revolver(gunModel, kit);
+      gun.add(gunModel);
+      gun.scale.setScalar(.36);
+      const gunRest = new THREE.Vector3(x ? Math.sign(x) * 2.12 : 0, 1.7, z ? Math.sign(z) * 2.12 : 0);
+      gun.position.copy(gunRest);
+      const dx = -gunRest.x, dz = -gunRest.z;
+      const gunRestYaw = Math.atan2(-dz, dx);
+      gun.rotation.y = gunRestYaw;
+      table.add(gun);
+      const focusRing = new THREE.Mesh(
+        new THREE.RingGeometry(1.03, 1.13, 8),
+        new THREE.MeshBasicMaterial({ color: inks[i], transparent: true, opacity: 0, side: THREE.DoubleSide }),
+      );
+      focusRing.rotation.x = -Math.PI / 2;
+      focusRing.position.y = .035;
+      focusRing.visible = false;
+      seat.root.add(focusRing);
+      const closedEyes = new THREE.Group();
+      closedEyes.position.set(0, 2.78, .59);
+      for (const eyeX of [-.22, .22]) {
+        const eye = new THREE.Mesh(eyeGeometry, eyeMaterial);
+        eye.position.x = eyeX;
+        eye.renderOrder = 6;
+        closedEyes.add(eye);
+      }
+      closedEyes.visible = false;
+      seat.root.add(closedEyes);
+      return { ...seat, model: null, mixer: null, rigAction: null, poseBones: [], requestId: 0, focusRing, closedEyes, gun, gunModel, gunRest, gunRestYaw };
+    });
+    actors.current.forEach((actor, index) => {
+      actor.root.userData.playerIndex = index;
+      actor.root.traverse(obj => { obj.userData.avatar = true; });
+    });
+    const burst = new THREE.Group(); scene.add(burst); burstRef.current = burst;
+    for (let k = 0; k < 16; k++) {
+      const p = new THREE.Mesh(new THREE.BoxGeometry(.1, .1, .1), new THREE.MeshBasicMaterial({ color: k % 2 ? 0xffd86e : 0x47efdf, transparent: true }));
+      p.visible = false;
+      burst.add(p);
+    }
+    const playSpark = (index: number, seed: string) => {
+      const [x, z] = positions[index];
+      burst.position.set(x, 2.2, z + tableOffsetZ);
+      burst.userData.startedAt = performance.now() / 1000;
+      burst.userData.seed = seed;
+      burst.visible = true;
+      burst.children.forEach(child => {
+        child.visible = true;
+        child.scale.setScalar(.75);
+      });
+    };
+    sparkBurst.current = playSpark;
+    const coinGeometry = new THREE.CylinderGeometry(.14, .14, .045, 10);
+    const coinMaterial = new THREE.MeshStandardMaterial({ color: 0xd59a37, metalness: .78, roughness: .24, emissive: 0x3b2509, emissiveIntensity: .42 });
+    const coinMesh = new THREE.InstancedMesh(coinGeometry, coinMaterial, 96);
+    coinMesh.frustumCulled = false;
+    scene.add(coinMesh);
+    const coins: CoinBody[] = Array.from({ length: 96 }, () => ({
+      active: false,
+      age: 0,
+      settledAt: 0,
+      bounces: 0,
+      position: new THREE.Vector3(),
+      velocity: new THREE.Vector3(),
+      rotation: new THREE.Vector3(),
+      spin: new THREE.Vector3(),
+    }));
+    const coinDummy = new THREE.Object3D();
+    coinDummy.position.set(0, -100, 0);
+    coinDummy.scale.setScalar(0);
+    coinDummy.updateMatrix();
+    for (let i = 0; i < coins.length; i++) coinMesh.setMatrixAt(i, coinDummy.matrix);
+    coinMesh.instanceMatrix.needsUpdate = true;
+    clearCoinField.current = () => {
+      coins.forEach(coin => {
+        coin.active = false;
+        coin.age = 0;
+        coin.settledAt = 0;
+        coin.bounces = 0;
+      });
+      for (let i = 0; i < coins.length; i++) coinMesh.setMatrixAt(i, coinDummy.matrix);
+      coinMesh.instanceMatrix.needsUpdate = true;
+    };
+    const emitCoins = (index: number, count: number, seed: string) => {
+      const [x, z] = positions[index];
+      let randomState = [...seed].reduce((value, char) => (value * 31 + char.charCodeAt(0)) >>> 0, 2166136261);
+      const random = () => {
+        randomState = (randomState * 1664525 + 1013904223) >>> 0;
+        return randomState / 4294967296;
+      };
+      for (let i = 0; i < count; i++) {
+        const body = coins.find(coin => !coin.active) ?? coins.reduce((oldest, coin) => coin.age > oldest.age ? coin : oldest);
+        const angle = random() * Math.PI * 2;
+        const speed = 1.25 + random() * (count > 12 ? 2.9 : 1.7);
+        body.active = true;
+        body.age = 0;
+        body.settledAt = 0;
+        body.bounces = 0;
+        body.position.set(x + (random() - .5) * .42, 2.08 + random() * .36, z + tableOffsetZ + (random() - .5) * .42);
+        body.velocity.set(Math.cos(angle) * speed, 2 + random() * (count > 12 ? 3.1 : 2.2), Math.sin(angle) * speed);
+        body.rotation.set(random() * Math.PI, random() * Math.PI, random() * Math.PI);
+        body.spin.set((random() - .5) * 13, (random() - .5) * 9, (random() - .5) * 13);
+      }
+    };
+    coinBurst.current = emitCoins;
+    const raycaster = new THREE.Raycaster(), pointer = new THREE.Vector2();
+    const playerAtPointer = (e: MouseEvent) => {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const hit = raycaster.intersectObjects(actors.current.map(actor => actor.root), true)[0]?.object;
+      let node: THREE.Object3D | null = hit ?? null;
+      while (node && node.userData.playerIndex === undefined) node = node.parent;
+      const index = node ? Number(node.userData.playerIndex) : -1;
+      return index >= 0 ? active.current.room?.players[index] : undefined;
+    };
+    const move = (e: PointerEvent) => {
+      const player = playerAtPointer(e);
+      const canSelect = active.current.canTarget && !!player && player.health > 0;
+      renderer.domElement.style.cursor = canSelect ? "crosshair" : "default";
+      actors.current.forEach((actor, index) => {
+        actor.root.userData.pointerHover = Boolean(canSelect && active.current.room?.players[index]?.id === player?.id);
+      });
+    };
+    const leave = () => {
+      renderer.domElement.style.cursor = "default";
+      actors.current.forEach(actor => { actor.root.userData.pointerHover = false; });
+    };
+    const click = (e: MouseEvent) => {
+      const player = playerAtPointer(e);
+      if (player && active.current.onAim(player.id)) {
+        setFocusedId(player.id);
+      }
+    };
+    renderer.domElement.addEventListener("click", click);
+    renderer.domElement.addEventListener("pointermove", move);
+    renderer.domElement.addEventListener("pointerleave", leave);
+    let raf = 0; const timer = new THREE.Timer();
+    const worldUp = new THREE.Vector3(0, 1, 0);
+    const outward = new THREE.Vector3();
+    const fallAxis = new THREE.Vector3();
+    const fallRotation = new THREE.Quaternion();
+    const seatRotation = new THREE.Quaternion();
+    const loop = () => {
+      timer.update();
+      const delta = timer.getDelta(), t = timer.getElapsed();
+      actors.current.forEach((actor, i) => {
+        const deathAt = Number(actor.root.userData.deathAt ?? 0);
+        if (deathAt > 0) {
+          const fall = Math.min(1, Math.max(0, (performance.now() / 1000 - deathAt) / .62));
+          const easedFall = fall * fall * (3 - 2 * fall);
+          const [seatX, seatZ, yaw] = positions[i];
+          outward.set(seatX, 0, seatZ).normalize();
+          fallAxis.crossVectors(worldUp, outward).normalize();
+          fallRotation.setFromAxisAngle(fallAxis, easedFall * Math.PI / 2);
+          seatRotation.setFromAxisAngle(worldUp, yaw);
+          actor.root.quaternion.copy(fallRotation).multiply(seatRotation);
+          actor.root.position.set(seatX + outward.x * .2 * easedFall, 0, seatZ + tableOffsetZ + outward.z * .2 * easedFall);
+        } else {
+          const [seatX, seatZ, yaw] = positions[i];
+          actor.root.quaternion.setFromAxisAngle(worldUp, yaw);
+          actor.root.position.set(seatX, 0, seatZ + tableOffsetZ);
+        }
+        const player = active.current.room?.players[i];
+        const tag = player ? tagNodes.current.get(player.id) : undefined;
+        if (tag) {
+          const projected = new THREE.Vector3(actor.root.position.x, 4.08, actor.root.position.z).project(camera);
+          tag.style.left = `${(projected.x * .5 + .5) * container.clientWidth}px`;
+          tag.style.top = `${(1 - (projected.y * .5 + .5)) * container.clientHeight}px`;
+        }
+        actor.head.rotation.z = Math.sin(t * .65 + i) * .018;
+        actor.body.rotation.z = Math.sin(t * .45 + i * 2) * .012;
+        actor.mixer?.update(delta);
+        for (const pose of actor.poseBones) {
+          pose.bone.rotation.z = pose.restZ + Math.sin(t * 1.15 + i * .8) * pose.sway;
+        }
+        const roomState = active.current.room;
+        const shooter = roomState?.players.find(player => player.id === aimState.current.shooterId);
+        const targetIndex = roomState?.players.findIndex(player => player.id === aimState.current.targetId) ?? -1;
+        const aiming = aimState.current.enabled && shooter?.id === roomState?.players[i]?.id && targetIndex >= 0;
+        const shotUntil = Number(actor.gun.userData.shotUntil ?? 0);
+        const firingAt = performance.now() / 1000 < shotUntil;
+        const aimedIndex = aiming ? targetIndex : firingAt ? Number(actor.gun.userData.targetIndex ?? -1) : -1;
+        const lifted = aimedIndex >= 0;
+        let desiredYaw = actor.gunRestYaw;
+        if (aimedIndex >= 0) {
+          const targetPosition = positions[aimedIndex];
+          const dx = targetPosition[0] - actor.gunRest.x;
+          const dz = targetPosition[1] - actor.gunRest.z;
+          desiredYaw = Math.atan2(-dz, dx);
+        }
+        actor.gun.position.y += (actor.gunRest.y + (lifted ? .67 : 0) - actor.gun.position.y) * Math.min(1, delta * 10);
+        const yawDiff = Math.atan2(Math.sin(desiredYaw - actor.gun.rotation.y), Math.cos(desiredYaw - actor.gun.rotation.y));
+        actor.gun.rotation.y += yawDiff * Math.min(1, delta * 10);
+        actor.gunModel.rotation.x += ((lifted ? 0 : Math.PI / 2) - actor.gunModel.rotation.x) * Math.min(1, delta * 8);
+        const pulseAt = Number(actor.root.userData.pulseAt ?? -10);
+        const pulse = Math.max(0, 1 - (performance.now() / 1000 - pulseAt) / .85);
+        const hovering = Boolean(actor.root.userData.pointerHover);
+        actor.focusRing.visible = Boolean(actor.root.userData.active || actor.root.userData.targeted || hovering || pulse > 0);
+        const ringMaterial = actor.focusRing.material as THREE.MeshBasicMaterial;
+        ringMaterial.opacity = actor.root.userData.targeted ? .96 : hovering ? .76 : actor.root.userData.active ? .48 : pulse * .8;
+        if (actor.model && deathAt <= 0) actor.model.position.z = pulse > 0 ? -Math.sin(pulse * Math.PI) * .17 : 0;
+      });
+      for (const child of hearth.children) if (child.userData.phase) child.scale.y = .8 + Math.sin(t * 3 + child.userData.phase) * .22;
+      for (const flake of snow.children) {
+        if (!snow.visible) break;
+        flake.position.y -= Number(flake.userData.speed) * delta;
+        const drift = Math.sin(t * 1.1 + Number(flake.userData.drift)) * delta * .12;
+        if (flake.userData.side) flake.position.z += drift;
+        else flake.position.x += drift;
+        if (flake.position.y < windowBottom + .15) flake.position.y = windowTop - .15 + Math.random() * .3;
+      }
+      if (lights.current?.spotlight.visible) {
+        lights.current.spotlight.target.position.set(Math.cos(t * .55) * 1.55, 1.55, Math.sin(t * .55) * 1.55);
+        lights.current.spotlight.target.updateMatrixWorld();
+      }
+      if (burst.visible) {
+        const age = performance.now() / 1000 - Number(burst.userData.startedAt ?? performance.now() / 1000);
+        burst.children.forEach((child, i) => {
+          const angle = i * 2.399 + Number(burst.userData.seed?.length ?? 0);
+          const radius = age * (1.4 + i % 3 * .35);
+          child.position.set(Math.cos(angle) * radius, Math.sin(i * 1.7) * radius + age * 1.2, Math.sin(angle) * radius);
+          child.scale.setScalar(Math.max(.01, .75 * (1 - age / .62)));
+          const material = (child as THREE.Mesh).material;
+          if (!Array.isArray(material)) material.opacity = Math.max(0, 1 - age / .62);
+          child.visible = age < .62;
+        });
+        if (age > .62) burst.visible = false;
+      }
+      let coinMatricesChanged = false;
+      for (let i = 0; i < coins.length; i++) {
+        const coin = coins[i];
+        if (!coin.active) continue;
+        coin.age += delta;
+        if (coin.settledAt > 0) continue;
+        coin.velocity.y -= 9.8 * delta;
+        coin.position.addScaledVector(coin.velocity, delta);
+        coin.rotation.addScaledVector(coin.spin, delta);
+        const overTable = Math.abs(coin.position.x) < 2.62 && Math.abs(coin.position.z - tableOffsetZ) < 2.62;
+        const onCarpet = Math.abs(coin.position.x) < 4.95 && Math.abs(coin.position.z) < 4.95;
+        const surface = overTable ? 1.65 : onCarpet ? -.25 : -.3225;
+        if (coin.position.y < surface + .03 && coin.velocity.y < 0) {
+          coin.position.y = surface + .03;
+          const impact = Math.abs(coin.velocity.y);
+          if (impact > .75 && coin.bounces < 3) {
+            coin.velocity.y = impact * .38;
+            coin.velocity.x *= .76;
+            coin.velocity.z *= .76;
+            coin.spin.multiplyScalar(.68);
+            coin.bounces += 1;
+          } else {
+            coin.velocity.set(0, 0, 0);
+            coin.spin.set(0, 0, 0);
+            coin.rotation.x = 0;
+            coin.rotation.z = 0;
+            coin.settledAt = coin.age;
+          }
+        }
+        coinDummy.position.copy(coin.position);
+        coinDummy.rotation.set(coin.rotation.x, coin.rotation.y, coin.rotation.z);
+        coinDummy.scale.setScalar(.88);
+        coinDummy.updateMatrix();
+        coinMesh.setMatrixAt(i, coinDummy.matrix);
+        coinMatricesChanged = true;
+      }
+      if (coinMatricesChanged) {
+        coinMesh.instanceMatrix.needsUpdate = true;
+      }
+      renderer.render(scene, camera);
+      raf = requestAnimationFrame(loop);
+    };
+    loop();
+    return () => {
+      cancelAnimationFrame(raf);
+      removeEventListener("resize", resize);
+      renderer.domElement.removeEventListener("click", click);
+      renderer.domElement.removeEventListener("pointermove", move);
+      renderer.domElement.removeEventListener("pointerleave", leave);
+      for (const actor of actors.current) {
+        actor.requestId += 1;
+        if (actor.model) disposeAvatar(actor.model);
+      }
+      coinBurst.current = () => {};
+      clearCoinField.current = () => {};
+      sparkBurst.current = () => {};
+      eyeGeometry.dispose();
+      eyeMaterial.dispose();
+      coinGeometry.dispose();
+      coinMaterial.dispose();
+      (burst.children as THREE.Mesh[]).forEach(child => {
+        child.geometry.dispose();
+        (child.material as THREE.Material).dispose();
+      });
+      coinMesh.dispose();
+      actors.current = [];
+      burstRef.current = null;
+      lights.current = null;
+      timer.dispose();
+      kit.dispose(scene);
+      renderer.dispose();
+      container.removeChild(renderer.domElement);
+    };
+  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    void Promise.all([
+      import("three/addons/loaders/GLTFLoader.js"),
+      import("three/addons/libs/meshopt_decoder.module.js"),
+      import("three/addons/utils/SkeletonUtils.js"),
+    ]).then(([{ GLTFLoader }, { MeshoptDecoder }, SkeletonUtils]) => {
+      if (cancelled) return;
+      const loader = new GLTFLoader();
+      loader.setMeshoptDecoder(MeshoptDecoder);
+      displayKeys.forEach((key, index) => {
+        const actor = actors.current[index];
+        const character = characterByKey(key);
+        if (!actor || !character || (actor.root.userData.characterKey === character.key && actor.model)) return;
+
+        actor.requestId += 1;
+        const requestId = actor.requestId;
+        actor.mixer?.stopAllAction();
+        actor.mixer = null;
+        actor.rigAction = null;
+        actor.poseBones = [];
+        if (actor.model) {
+          actor.root.remove(actor.model);
+          disposeAvatar(actor.model);
+          actor.model = null;
+        }
+        actor.body.visible = true;
+        actor.head.visible = true;
+        actor.root.userData.characterKey = character.key;
+        void loader.loadAsync(character.model).then(gltf => {
+          if (cancelled || actor.requestId !== requestId) {
+            disposeAvatar(gltf.scene);
+            return;
+          }
+          const model = SkeletonUtils.clone(gltf.scene);
+          const bounds = new THREE.Box3().setFromObject(model);
+          const size = bounds.getSize(new THREE.Vector3());
+          const center = bounds.getCenter(new THREE.Vector3());
+          const scale = 3.25 / Math.max(size.y, 0.01);
+          const group = new THREE.Group();
+          group.add(model);
+          group.scale.setScalar(scale);
+          group.position.set(-center.x * scale, -bounds.min.y * scale, -center.z * scale);
+          group.traverse(object => {
+            if (object instanceof THREE.Mesh) object.castShadow = object.receiveShadow = true;
+          });
+          actor.model = group;
+          actor.root.add(group);
+          actor.body.visible = false;
+          actor.head.visible = false;
+          const idle = gltf.animations.find(clip => clip.name.toLowerCase() === "idle");
+          group.traverse(object => {
+            if (!(object instanceof THREE.Bone)) return;
+            if (object.name === "upper_arm.L") actor.poseBones.push({ bone: object, restZ: -.96, sway: .035 });
+            if (object.name === "upper_arm.R") actor.poseBones.push({ bone: object, restZ: .96, sway: .035 });
+            if (object.name === "forearm.L") actor.poseBones.push({ bone: object, restZ: .34, sway: .018 });
+            if (object.name === "forearm.R") actor.poseBones.push({ bone: object, restZ: -.34, sway: .018 });
+          });
+          if (idle) {
+            actor.mixer = new THREE.AnimationMixer(group);
+            actor.mixer.timeScale = .72;
+            actor.rigAction = actor.mixer.clipAction(idle).setEffectiveWeight(1).play();
+          }
+        }).catch(error => {
+          if (!cancelled) console.warn(`Could not load character model ${character.name}:`, error);
+        });
+      });
+    }).catch(error => {
+      if (!cancelled) console.warn("Could not initialize character models:", error);
+    });
+    return () => { cancelled = true; };
+  }, [displaySignature]);
+  useEffect(() => {
+    actors.current.forEach(actor => { actor.root.userData.hover = 0; });
+    const index = room?.players.findIndex(player => player.id === room.turnPlayerId) ?? -1;
+    const focused = room?.players.findIndex(player => player.id === focusedId) ?? -1;
+    actors.current.forEach((actor, i) => {
+      actor.root.userData.active = i === index && room?.phase === "playing";
+      actor.root.userData.targeted = i === focused;
+    });
+  }, [room?.phase, room?.turnPlayerId, focusedId, room?.players.map(player => `${player.id}:${player.health}:${player.characterKey}`).join("|")]);
+  useEffect(() => {
+    setFocusedId("");
+  }, [room?.turnPlayerId, room?.round]);
+  useEffect(() => {
+    if (!room) {
+      healthHistory.current.clear();
+      return;
+    }
+    if (room.phase !== "lobby") {
+      const gameKey = room.players.map(player => player.id).join("|");
+      if (gameKey && gameKey !== coinGameKey.current) {
+        coinGameKey.current = gameKey;
+        clearCoinField.current();
+      }
+    }
+    room.players.forEach((player, index) => {
+      const actor = actors.current[index];
+      const previousHealth = healthHistory.current.get(player.id);
+      if (actor && previousHealth !== undefined && previousHealth > 0 && player.health === 0) {
+        const hit = [...room.logs].reverse().find(log => log.fx?.type === "shot" && log.fx.target === player.id && log.fx.damage > 0);
+        actor.root.userData.deathAt = performance.now() / 1000;
+        actor.root.position.y = 0;
+        actor.root.rotation.x = 0;
+        actor.closedEyes.visible = true;
+        if (actor.mixer) actor.mixer.timeScale = 0;
+        coinBurst.current(index, 26, hit?.id ?? `${player.id}:${room.round}`);
+        sparkBurst.current(index, hit?.id ?? player.id);
+      } else if (actor && player.health > 0) {
+        actor.root.userData.deathAt = 0;
+        actor.root.position.y = 0;
+        actor.root.rotation.x = 0;
+        actor.closedEyes.visible = false;
+        if (actor.mixer) actor.mixer.timeScale = .72;
+      } else if (actor && previousHealth === undefined && player.health === 0) {
+        actor.root.userData.deathAt = performance.now() / 1000 - .62;
+        actor.root.position.y = .12;
+        actor.root.rotation.x = -Math.PI / 2;
+        actor.closedEyes.visible = true;
+        if (actor.mixer) actor.mixer.timeScale = 0;
+      }
+      healthHistory.current.set(player.id, player.health);
+    });
+  }, [room?.phase, room?.players.map(player => `${player.id}:${player.health}`).join("|")]);
+  useEffect(() => {
+    const lighting = lights.current;
+    if (!lighting) return;
+    const presets: Record<string, { warm: number; fill: number; moon: number; lantern: number; snow: boolean; spotlight: number }> = {
+      blackout: { warm: 0, fill: .16, moon: 2.8, lantern: 0, snow: false, spotlight: 0 },
+      spotlight: { warm: 3.4, fill: 2.8, moon: 1.5, lantern: 1.8, snow: false, spotlight: 15 },
+      supply: { warm: 9.5, fill: 3.3, moon: 1.8, lantern: 5.5, snow: false, spotlight: 0 },
+      static: { warm: 4.5, fill: 3.2, moon: 2.8, lantern: 3.4, snow: true, spotlight: 0 },
+      crosswind: { warm: 4.6, fill: 3, moon: 3.2, lantern: 2.8, snow: false, spotlight: 0 },
+      luckybreak: { warm: 8.4, fill: 3.5, moon: 1.9, lantern: 5.8, snow: false, spotlight: 4 },
+      jackpot: { warm: 9.2, fill: 3.4, moon: 1.8, lantern: 5.6, snow: false, spotlight: 0 },
+      quiet: { warm: 7.5, fill: innerWidth / innerHeight < .82 ? 5.2 : 3.1, moon: 2.4, lantern: 4.8, snow: false, spotlight: 0 },
+    };
+    const preset = presets[room?.eventId ?? "quiet"] ?? presets.quiet;
+    lighting.warm.color.setHex(room?.eventId === "blackout" || room?.eventId === "crosswind" ? 0x7895de : room?.eventId === "supply" ? 0x63e1cf : room?.eventId === "jackpot" ? 0xffce62 : 0xffae55);
+    lighting.warm.intensity = preset.warm;
+    lighting.room.intensity = room?.eventId === "blackout" ? 0 : 4;
+    lighting.room.color.setHex(room?.eventId === "supply" ? 0x36b9a5 : room?.eventId === "crosswind" ? 0x597ce0 : room?.eventId === "jackpot" ? 0xe2a13e : 0x55d8ca);
+    lighting.fill.intensity = preset.fill;
+    lighting.moon.color.setHex(room?.eventId === "blackout" || room?.eventId === "static" || room?.eventId === "crosswind" ? 0x9abef2 : 0xffd59b);
+    lighting.moon.intensity = preset.moon;
+    lighting.lanterns.forEach(light => { light.intensity = preset.lantern; });
+    lighting.fire.intensity = room?.eventId === "blackout" ? 0 : room?.eventId === "spotlight" ? 1.8 : room?.eventId === "crosswind" ? 1.5 : 4.5;
+    lighting.lanternFlame.emissiveIntensity = preset.lantern > 0 ? 1.5 : 0;
+    lighting.lanternFlame.color.setHex(preset.lantern > 0 ? 0xffbd58 : 0x202432);
+    lighting.spotlight.intensity = preset.spotlight;
+    lighting.spotlight.visible = preset.spotlight > 0;
+    lighting.snow.visible = preset.snow;
+  }, [room?.eventId]);
+  useEffect(() => {
+    const lastId = logs.at(-1)?.id ?? "";
+    if (!lastLog.current) { lastLog.current = lastId; return; }
+    const previousIndex = logs.findIndex(log => log.id === lastLog.current);
+    const freshEffects = logs.slice(previousIndex >= 0 ? previousIndex + 1 : 0).filter(log => log.fx);
+    lastLog.current = lastId;
+    if (!freshEffects.length) return;
+    for (const entry of freshEffects) {
+      const effect = entry.fx;
+      if (!effect) continue;
+      const index = room?.players.findIndex(player => player.id === effect.target) ?? -1;
+      if (index >= 0) actors.current[index].root.userData.pulseAt = performance.now() / 1000;
+      if (effect.type === "shot") {
+        const sourceIndex = room?.players.findIndex(player => player.id === effect.source) ?? -1;
+        if (sourceIndex >= 0) {
+          actors.current[sourceIndex].root.userData.pulseAt = performance.now() / 1000;
+          actors.current[sourceIndex].gun.userData.shotUntil = performance.now() / 1000 + .72;
+          actors.current[sourceIndex].gun.userData.targetIndex = index;
+          setFocusedId("");
+        }
+        const target = room?.players[index];
+        if (effect.damage > 0 && target && target.health > 0) coinBurst.current(index, 7, entry.id);
+      }
+      if (index >= 0) sparkBurst.current(index, entry.id);
+    }
+    const fresh = freshEffects.at(-1)!;
+    setFx({ ...fresh.fx!, key: fresh.id, text: fresh.text });
+    const timeout = window.setTimeout(() => setFx(null), 2200);
+    return () => clearTimeout(timeout);
+  }, [logs, room?.players]);
+  useEffect(() => {
+    if (!self?.talentId || (room?.phase !== "talent" && room?.phase !== "playing")) return;
+    const index = room.players.findIndex(player => player.id === self.id);
+    if (index >= 0) actors.current[index].root.userData.pulseAt = performance.now() / 1000;
+  }, [room?.phase, room?.players, self?.id, self?.talentId]);
+  const event = ROUND_EVENTS.find(e => e.id === room?.eventId) ?? ROUND_EVENTS[4];
+  const featuredPlayer = room?.players.find(player => player.id === focusedId)
+    ?? room?.players.find(player => player.id === room.turnPlayerId)
+    ?? room?.players[0];
+  const featuredCharacter = characterByKey(featuredPlayer?.characterKey);
+  const activePlayer = room?.players.find(player => player.id === room.turnPlayerId);
+  const targetPlayer = room?.players.find(player => player.id === focusedId);
+  const usedItem = fx?.type === "use" ? ITEMS.find(item => fx.text.includes(item.name)) : undefined;
+  const callout = fx
+    ? fx.type === "shot"
+      ? {
+          kind: fx.live ? "live" : "blank",
+          eyebrow: fx.live ? "SHOT RESOLVED" : "EMPTY CHAMBER",
+          title: fx.live ? (room?.players.find(player => player.id === fx.target)?.health === 0 ? "淘汰" : fx.damage > 0 ? "实弹命中" : "命中拦截") : "空弹",
+          detail: fx.text,
+        }
+      : {
+          kind: usedItem ? `item-${usedItem.id}` : fx.type,
+          eyebrow: usedItem ? `ITEM / ${usedItem.name}` : fx.type === "loot" ? "SUPPLY FOUND" : fx.type === "focus" ? "CROSSFIRE RESPONSE" : "ITEM TRIGGERED",
+          title: usedItem?.name ?? (fx.type === "loot" ? "补给入手" : fx.type === "focus" ? "集火反应" : "道具发动"),
+          detail: fx.text,
+        }
+    : room?.phase === "playing"
+      ? targetPlayer && activePlayer?.id === self?.id
+        ? { kind: "aim", eyebrow: "FIRE CONTROL", title: `目标锁定 · ${targetPlayer.name}`, detail: "枪口已对准，点击开火确认" }
+        : activePlayer?.id === self?.id
+          ? { kind: "turn", eyebrow: `ROUND ${String(room.round).padStart(2, "0")}`, title: "轮到你行动", detail: "选择目标开枪，或重新装弹；道具可单独使用" }
+          : activePlayer
+            ? { kind: "watch", eyebrow: `ROUND ${String(room.round).padStart(2, "0")}`, title: `${activePlayer.name} 行动中`, detail: "留意枪口与桌面上的弹道变化" }
+            : null
+      : null;
+  return <div className="tavern" ref={host}>
+    <div className="scene-vignette" />
+    <div className={`event-banner ${room?.eventId ?? "quiet"} ${fx ? "event-pulse" : ""}`}>
+      <div className="event-kicker"><Sparkles size={15} />{room?.phase === "playing" ? `第 ${String(room.round).padStart(2, "0")} 轮 · 轮次事件` : "MIDNIGHT TAVERN · ROUND RULE"}</div>
+      <strong>{room ? event.name : "午夜酒馆"}</strong>
+      <small>{room ? event.description : "四位夜客围桌入席，等待今晚的第一声枪响。"}</small>
+    </div>
+    {callout && <div key={fx?.key ?? `${room?.round}:${room?.turnPlayerId}:${focusedId}`} className={`center-callout is-${callout.kind} ${fx ? "is-beat" : ""}`} aria-live="polite"><small>{callout.eyebrow}</small><strong>{callout.title}</strong><span>{callout.detail}</span></div>}
+    <div className="scene-title"><div className="pixel-title">午夜弹局</div><div className="title-sub">MIDNIGHT CHAMBER <i /> PRIVATE TABLE</div></div>
+    <div className="table-legend"><span />四人私桌 <b>{room ? `${room.players.length}/4` : "试玩"}</b></div>
+    {featuredCharacter && (!room || room.phase === "lobby") && <aside className="character-inspector">
+      <small>角色档案 / {featuredCharacter.profZh}</small>
+      <strong>{featuredCharacter.name} <i>{featuredCharacter.nameEn}</i></strong>
+      <p>{featuredCharacter.usage}</p>
+      <p>{featuredCharacter.desc}</p>
+      <small className="character-credit">同人模型资源：<a href="https://github.com/Douglath/arknights-character-console" target="_blank" rel="noreferrer">Douglath</a> · <a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noreferrer">CC BY-NC 4.0</a> · 已压缩优化</small>
+    </aside>}
+    {room?.players.map((player, i) => {
+      const character = characterByKey(player.characterKey);
+      const summary = character ? `${character.name} / ${character.nameEn}\n${character.usage}\n${character.desc}` : player.name;
+      return <button key={player.id} ref={element => { if (element) tagNodes.current.set(player.id, element); else tagNodes.current.delete(player.id); }} className={`avatar-tag avatar-${i} ${player.id === room.turnPlayerId ? "is-turn" : ""} ${player.id === self?.id ? "is-self" : ""}`} onClick={() => { if (onAim(player.id)) setFocusedId(player.id); }} aria-label={`${player.name}，${summary}`} title={summary}>
+        <i style={{ background: inks[i] }} />
+        <span><strong>{player.name}{player.id === self?.id && <em className="self-marker">你</em>}</strong><small>{player.id === self?.id ? "你的角色 · " : ""}{player.health > 0 ? "♥".repeat(player.health) : "死亡"}</small></span>
+      </button>;
+    })}
+  </div>;
+}
+
+function App() {
+  const [code, setCode] = useState(roomFromUrl()), [room, setRoom] = useState<PublicRoom | null>(null), [self, setSelf] = useState<SelfState | null>(null), [spectator, setSpectator] = useState(false), [online, setOnline] = useState(false), [busy, setBusy] = useState(false), [toast, setToast] = useState<{ id: number; kind: "error" | "notice"; text: string } | null>(null), [aim, setAim] = useState(""), [jammer, setJammer] = useState(false), [now, setNow] = useState(Date.now());
+  const [logsOpen, setLogsOpen] = useState(false);
+  const socket = useRef<WebSocket | null>(null), reconnect = useRef(true), retry = useRef<number | null>(null);
+  const toastId = useRef(0);
+  const timeoutRequest = useRef({ key: "", sentAt: 0 });
+  const logList = useRef<HTMLDivElement>(null);
+  const logGestureStart = useRef<number | null>(null);
+  const logTouchStart = useRef<number | null>(null);
+  const showToast = useCallback((text: string, kind: "error" | "notice" = "notice") => {
+    setToast({ id: ++toastId.current, kind, text });
+  }, []);
+  const connect = useCallback((input: string, who: string, supplied?: string, fillBots = false) => { const roomCode = input.trim().toUpperCase(); if (!/^[A-HJ-NP-Z2-9]{6}$/.test(roomCode)) return showToast("房间码需要 6 位字母或数字", "error"); const t = supplied ?? roomToken(roomCode) ?? token(); localStorage.setItem(`${ROOM_KEY_PREFIX}${roomCode}`, t); setCode(roomCode); setBusy(true); setToast(null); reconnect.current = true; socket.current?.close(); const protocol = location.protocol === "https:" ? "wss:" : "ws:"; const ws = new WebSocket(`${protocol}//${location.host}/api/rooms/${roomCode}/ws?token=${t}&name=${encodeURIComponent(who)}`); socket.current = ws; ws.onopen = () => { setOnline(true); setBusy(false); history.replaceState({}, "", `/?room=${roomCode}`); if (fillBots) ws.send(JSON.stringify({ type: "start", fill: true } satisfies ClientMessage)); }; ws.onmessage = e => { const m = JSON.parse(e.data) as RoomMessage; if (m.type === "error") return showToast(m.message, "error"); setRoom(m.room); setSelf(m.self); setSpectator(m.isSpectator); }; ws.onclose = () => { setOnline(false); if (reconnect.current && socket.current === ws) { if (retry.current) clearTimeout(retry.current); retry.current = window.setTimeout(() => connect(roomCode, who, t), 1800); } }; ws.onerror = () => { setBusy(false); showToast("连接暂时中断", "error"); }; }, [showToast]);
+  useEffect(() => {
+    if (!toast) return;
+    const timeout = window.setTimeout(() => {
+      setToast(current => current?.id === toast.id ? null : current);
+    }, 4200);
+    return () => clearTimeout(timeout);
+  }, [toast]);
+  useEffect(() => { const c = roomFromUrl(), t = roomToken(c); if (c && t) connect(c, guestName(), t); const id = window.setInterval(() => setNow(Date.now()), 350); return () => { clearInterval(id); reconnect.current = false; if (retry.current) clearTimeout(retry.current); socket.current?.close(); }; }, [connect]);
+  const send = (message: ClientMessage) => { if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify(message)); };
+  const create = async (fillBots = false) => { setBusy(true); const who = guestName(); try { const response = await fetch("/api/rooms", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: who }) }); const result = await response.json() as { code?: string; token?: string; error?: string }; if (!response.ok || !result.code || !result.token) throw new Error(result.error ?? "开桌失败"); connect(result.code, who, result.token, fillBots); } catch (e) { setBusy(false); showToast(e instanceof Error ? e.message : "开桌失败", "error"); } };
+  const leave = () => { reconnect.current = false; send({ type: "leave" }); socket.current?.close(); socket.current = null; setRoom(null); setSelf(null); setOnline(false); setToast(null); history.replaceState({}, "", "/"); };
+  const copy = async () => { if (!room) return; try { await navigator.clipboard.writeText(`${location.origin}/?room=${room.code}`); showToast("邀请链接已复制"); } catch { showToast(`房间码 ${room.code}`); } };
+  const selected = room?.players.find(p => p.id === aim), current = room?.players.find(p => p.id === room.turnPlayerId), canAct = !!(room?.phase === "playing" && !room.talentDraftPlayerId && self && current?.id === self.id && !spectator), canUseItem = canAct && !!self && (self.freeItemAvailable || self.paidItemUses < self.itemLimit), event = ROUND_EVENTS.find(e => e.id === room?.eventId) ?? ROUND_EVENTS[4], left = room?.deadlineAt ? Math.max(0, Math.ceil((room.deadlineAt - now) / 1000)) : 0;
+  const isBonusDraft = !!(room?.phase === "playing" && self && room.talentDraftPlayerId === self.id);
+  const isInitialDraft = room?.phase === "talent";
+  const canResolveTimeout = !!(room?.deadlineAt && left <= 0 && room &&
+    (spectator || !!self) && (room.phase === "talent" || room.phase === "playing"));
+  const visibleLogs = [...(room?.logs ?? []), ...(self?.privateLogs ?? [])].sort((a, b) => a.at - b.at);
+  useEffect(() => {
+    if (!canResolveTimeout || !room?.deadlineAt) return;
+    const key = `${room.phase}:${room.round}:${room.turnPlayerId}:${room.talentDraftPlayerId}:${room.deadlineAt}`;
+    const request = () => {
+      if (timeoutRequest.current.key === key && Date.now() - timeoutRequest.current.sentAt < 1200) return;
+      timeoutRequest.current = { key, sentAt: Date.now() };
+      send({ type: "timeout" });
+    };
+    request();
+    const timer = window.setInterval(request, 1300);
+    return () => clearInterval(timer);
+  }, [canResolveTimeout, left, room?.deadlineAt, room?.phase, room?.round]);
+  useEffect(() => {
+    if (!logsOpen) return;
+    const frame = requestAnimationFrame(() => logList.current?.scrollTo({ top: logList.current.scrollHeight }));
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setLogsOpen(false);
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener("keydown", closeOnEscape);
+    };
+  }, [logsOpen]);
+  const action = (kind: "fire" | "reload") => { if (kind === "fire") { if (!aim) return showToast("先点击一位夜客"); send({ type: "action", action: "fire", targetId: aim }); } else send({ type: "action", action: "reload" }); setAim(""); };
+  const logCount = visibleLogs.length;
+  return <main className="game-shell"
+    onTouchStart={event => { logGestureStart.current = event.changedTouches[0]?.clientX ?? null; }}
+    onTouchEnd={event => {
+      const start = logGestureStart.current, end = event.changedTouches[0]?.clientX;
+      logGestureStart.current = null;
+      if (start === null || end === undefined) return;
+      if (!logsOpen && start >= window.innerWidth - 24 && start - end > 72) setLogsOpen(true);
+      else if (logsOpen && end - start > 72) setLogsOpen(false);
+    }}>
+    <TavernScene room={room} self={self} logs={visibleLogs} onAim={id => { if (id === self?.id) { showToast("不能选择自己的座位"); return false; } if (jammer) { send({ type: "use_item", itemId: "jammer", targetId: id }); setJammer(false); } else setAim(id); return true; }} />
+    <div className="ui-layer"><header className="topbar"><div className="brand-chip"><span className="sigil">✦</span><div><b>MIDNIGHT CHAMBER</b><small>午夜弹局 · 私桌</small></div></div>{room ? <div className="topbar-tools"><button className="log-toggle" aria-label={logsOpen ? "关闭战况日志" : "打开战况日志"} aria-expanded={logsOpen} aria-controls="battle-log" onClick={() => setLogsOpen(value => !value)}><ScrollText size={16} /><span>战况日志</span><b>{logCount}</b></button><div className="room-chip"><LockKeyhole size={13} />{room.code}<button onClick={copy} title="复制邀请链接" aria-label="复制邀请链接"><Copy size={14} /></button></div></div> : <div className="status-chip"><span />离线演示场</div>}</header>
+    {!room && <section className="home-dock">
+      <div className="home-heading"><span className="eyebrow"><Flame size={13} />PRIVATE TABLE / 04</span><strong>今晚开局</strong></div>
+      <div className="home-controls">
+        <button className="primary" disabled={busy} onClick={() => create()}><DoorOpen size={16} />创建私桌</button>
+        <span className="home-divider">或输入房间码</span>
+        <div className="join-box"><input aria-label="房间码" maxLength={6} value={code} placeholder="ROOM CODE" onChange={e => setCode(e.target.value.toUpperCase())} /><button className="secondary" disabled={busy} onClick={() => code.trim().toLowerCase() === "poipoi" ? create(true) : connect(code, guestName())}><ArrowRight size={16} />{code.trim().toLowerCase() === "poipoi" ? "测试对局" : "入席"}</button></div>
+      </div>
+    </section>}
+    {room && <section className={`room-dock is-${room.phase}`}><div className="room-head"><div><span className="eyebrow"><Users size={13} />{spectator ? "观战席" : "PRIVATE TABLE"} / {room.players.length}/4</span><h2>{room.phase === "lobby" ? "等人入席" : room.phase === "talent" ? "选定你的天赋" : room.phase === "ended" ? "牌局散场" : `第 ${room.round} 轮 · ${event.name}`}</h2></div><div className="room-actions"><button className="ghost" onClick={copy}><Link2 size={14} />邀请</button><button className="ghost" onClick={leave}><X size={14} />离席</button></div></div>
+    {room.phase === "lobby" && <><div className="seat-row">{room.players.map((p, i) => <div className="seat-pill" key={p.id}><span style={{ background: inks[i] }}>{p.name[0]}</span><div><b>{p.name}</b><small>{p.online ? "已入席" : "离线"}</small></div>{p.host && <i title="大厅房主"><Ghost size={12} /></i>}</div>)}{Array.from({ length: 4 - room.players.length }, (_, i) => <div className="seat-pill empty" key={i}><span>?</span><div><b>等待夜客</b><small>分享链接入席</small></div></div>)}</div><div className="lobby-footer"><span>{spectator ? "你正在观战" : online ? "实时连接中" : "重连中"}</span>{self?.host && <button className="start-button" disabled={room.players.length < 4 || room.players.some(p => !p.online)} onClick={() => send({ type: "start" })}><Zap size={16} />洗牌并发牌</button>}</div></>}
+    {(isInitialDraft || isBonusDraft) && self && <div className="talent-draft"><div className="draft-note"><Sparkles size={18} /><div><b>{isBonusDraft ? "灵感迸发：选择额外天赋" : self.talentId ? `已选定「${TALENTS.find(t => t.id === self.talentId)?.name}」` : "从三张天赋中选一张"}</b><small>{isBonusDraft ? "仅本次选择对其他玩家保密" : self.talentId ? "等其他夜客完成选择，随后开始牌局" : "点选后立即锁定 · 只有你能看见这组三选一"}</small></div><span className="draft-status">{self.talentId && !isBonusDraft ? "已锁定" : "待选择"}</span></div><div className="talent-row">{self.talentChoices.map((id, i) => { const t = TALENTS.find(x => x.id === id)!; const chosen = !isBonusDraft && self.talentId === id; return <button key={id} className={`talent-card ${chosen ? "chosen" : ""}`} disabled={!!self.talentId && !isBonusDraft} onClick={() => send({ type: "choose_talent", talentId: id })}><span>天赋 0{i + 1}</span><strong>{t.name}</strong><p>{t.description}</p><i>{chosen ? <Check size={19} /> : <Sparkles size={18} />}</i><b>{chosen ? "已选定" : "点此选择"}</b></button>; })}</div></div>}
+    {room.phase === "playing" && <div className="action-dock"><div className={`turn-readout ${canAct ? "your-turn" : ""}`}><span className="eyebrow"><Crosshair size={15} />{room.talentDraftPlayerId ? "额外天赋选择中" : canAct ? "轮到你行动" : current ? `${current.name} 行动中` : "等待同步"}</span><strong>{left}<small>秒</small></strong><span className="ammo-readout"><b className="live-count">实弹 {self?.liveRemaining ?? 0}</b><b className="blank-count">空弹 {self?.blankRemaining ?? 0}</b>{self?.nextBullet !== null && self?.nextBullet !== undefined && <b className={self.nextBullet ? "live-count" : "blank-count"}>下发 {self.nextBullet ? "实弹" : "空弹"}</b>}</span>{!!self?.activeEffects.length && <div className="active-effects" aria-label="当前生效的天赋和道具"><small>当前效果</small><div>{self.activeEffects.map(effect => <span key={effect.id} className={`effect-chip is-${effect.category}`} title={effect.description}><i>{effect.source === "talent" ? "天赋" : "道具"}</i><b>{effect.name}</b></span>)}</div></div>}</div><div className="item-area"><div className="item-heading"><b>随身道具</b><span>本轮已用 <strong>{self?.paidItemUses ?? 0}/{self?.itemLimit ?? 2}</strong>{self?.freeItemAvailable && <em>+1 次免费</em>}</span></div><div className="item-strip">{self?.items.map((id, i) => { const item = ITEMS.find(x => x.id === id)!; return <button key={`${id}-${i}`} className={`item-button ${jammer && id === "jammer" ? "is-arming" : ""}`} disabled={!canUseItem} onClick={() => { if (id === "jammer") { setJammer(value => !value); setAim(""); } else send({ type: "use_item", itemId: id }); }} title={item.description}><span>{item.mark}</span><small>{item.name}</small><i>{jammer && id === "jammer" ? "已激活" : item.description}</i></button>; })}{self?.items.length === 0 && <p className="empty-items">暂无道具</p>}</div></div><div className="action-area"><div className={`target-guide ${jammer ? "is-arming" : selected ? "has-target" : ""}`}>{jammer ? "干扰火花已激活：点选一位对手" : room.talentDraftPlayerId ? "等待额外天赋选择完成" : selected ? `目标锁定：${selected.name}` : canAct ? "点选目标开枪，或重新装弹" : spectator ? "观战中 · 行动同步显示" : "等待当前夜客完成行动"}</div><div className="action-buttons"><button disabled={!canAct || jammer} className="fire-button" onClick={() => action("fire")}><Crosshair size={18} />{selected ? `向 ${selected.name} 开火` : "选择目标开火"}</button><button disabled={!canAct} onClick={() => action("reload")} title="消耗剩余弹药，重新装入三发实弹和三发空弹"><RotateCw size={17} />重新装弹</button></div></div></div>}
+    {room.phase === "ended" && <div className="ended-dock"><Sparkles size={18} /><b>最后一位夜客是 {room.players.find(p => p.id === room.winnerId)?.name ?? "无人"}</b><button onClick={() => send({ type: "start" })}><RotateCw size={15} />再来一局</button></div>}</section>}
+    {toast && <div className={`toast ${toast.kind}`} role={toast.kind === "error" ? "alert" : "status"} aria-live={toast.kind === "error" ? "assertive" : "polite"}>
+      {toast.kind === "error" ? <X size={14} /> : <Check size={14} />}
+      <span>{toast.text}</span>
+      <button className="toast-close" onClick={() => setToast(null)} title="关闭提示" aria-label="关闭提示"><X size={14} /></button>
+    </div>}
+    {room && <>
+      <button className={`log-scrim ${logsOpen ? "is-open" : ""}`} aria-label="关闭战况日志" tabIndex={logsOpen ? 0 : -1} onClick={() => setLogsOpen(false)} />
+      <aside id="battle-log" className={`log-drawer ${logsOpen ? "is-open" : ""}`} aria-label="战况日志" aria-hidden={!logsOpen}>
+        <div className="log-drawer-head"><div><span className="eyebrow"><ScrollText size={14} /> MATCH RECORD / {String(room.round).padStart(2, "0")}</span><h2>战况日志</h2></div><button className="log-close" aria-label="关闭战况日志" title="关闭战况日志" tabIndex={logsOpen ? 0 : -1} onClick={() => setLogsOpen(false)}><X size={18} /></button></div>
+        <div className="log-legend"><span><i className="legend-player" />角色</span><span><i className="legend-item" />道具</span><span><i className="legend-damage" />伤害 / 回复</span><span><i className="legend-time" />时间</span></div>
+        <div className="log-list" ref={logList} role="log" aria-live="polite" aria-relevant="additions"
+          onTouchStart={event => { logTouchStart.current = event.changedTouches[0]?.clientX ?? null; }}
+          onTouchEnd={event => {
+            const start = logTouchStart.current, end = event.changedTouches[0]?.clientX;
+            logTouchStart.current = null;
+            if (start !== null && end !== undefined && end - start > 72) setLogsOpen(false);
+          }}>
+          {visibleLogs.length ? visibleLogs.map(entry => <article className={`log-entry is-${entry.kind}`} key={entry.id}>
+            <header><span>{entry.kind === "shot" ? "枪击" : entry.kind === "item" ? "道具" : entry.kind === "event" ? "事件" : entry.kind === "danger" ? "危险" : "记录"}</span><time dateTime={new Date(entry.at).toISOString()}>{new Date(entry.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false })}</time><b>R{String(entry.round).padStart(2, "0")}</b></header>
+            <p>{logTextParts(entry.text, room.players)}</p>
+          </article>) : <p className="log-empty">牌局开始后，行动记录会显示在这里。</p>}
+        </div>
+      </aside>
+    </>}
+    </div></main>;
+}
+export default App;
