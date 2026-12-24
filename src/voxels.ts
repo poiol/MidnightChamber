@@ -67,16 +67,30 @@ export class Kit {
   }
 }
 
-export const positions = [
+export type SeatPosition = [number, number, number];
+
+const cardinalPositions: SeatPosition[] = [
   [0, -3.6, 0], [3.6, 0, -Math.PI / 2],
   [0, 3.6, Math.PI], [-3.6, 0, Math.PI / 2],
 ];
-export const inks = ["#ff7053", "#ffdd8a", "#5cf1c6", "#d09aff"];
+export function positionsForCount(count: number): SeatPosition[] {
+  const seats = Math.max(0, Math.min(8, Math.floor(count)));
+  if (seats === 4) return cardinalPositions.map(position => [...position] as SeatPosition);
+  const radius = seats >= 7 ? 4.75 : seats >= 5 ? 4.2 : 3.6;
+  return Array.from({ length: seats }, (_, i) => {
+    const angle = -Math.PI / 2 + i * Math.PI * 2 / seats;
+    const x = Math.cos(angle) * radius;
+    const z = Math.sin(angle) * radius;
+    return [x, z, Math.atan2(-x, -z)];
+  });
+}
+export const positions = positionsForCount(4);
+export const inks = ["#ff7053", "#ffdd8a", "#5cf1c6", "#d09aff", "#63b9ff", "#f08cbd", "#b4dc64", "#eb8e4d"];
 const brass = 0xe59b45, gold = 0xffd67b, coal = 0x21172a;
 const wood = 0x71362a;
 
-export function adventurer(scene: T.Scene, kit: Kit, i: number) {
-  const [x, z, yaw] = positions[i];
+export function adventurer(scene: T.Scene, kit: Kit, i: number, seat = positionsForCount(8)[i]) {
+  const [x, z, yaw] = seat;
   const root = new T.Group();
   scene.add(root);
   root.position.set(x, 0, z);
@@ -86,7 +100,11 @@ export function adventurer(scene: T.Scene, kit: Kit, i: number) {
     [0x4c6392, 0x262039, 0xffaf36, 0xbec3d4, 0xf5e7d2, 0xffbc83],
     [0x0b8071, 0x123546, 0x43e6b5, 0x28223b, 0x4d3651, 0xc67457],
     [0x6d399b, 0x362054, 0xe779e7, 0xda552f, 0xff923a, 0xffb577],
-  ][i];
+    [0x286f91, 0x183d57, 0x70d9e7, 0x192b49, 0x697b9d, 0xe6a978],
+    [0x9e4269, 0x57263f, 0xffa4b8, 0x34213b, 0x995d79, 0xffc4a6],
+    [0x64823d, 0x33472e, 0xd4dd72, 0x263a31, 0x61754c, 0xd6a57e],
+    [0xb96731, 0x663620, 0xffd06b, 0x3a2830, 0x94614a, 0xe6ad84],
+  ][i % 8];
   const b = new Blocks();
   const box = b.box.bind(b);
   box(0, 1.63, 0, 1.13, 1.11, .85, dark);
@@ -109,7 +127,7 @@ export function adventurer(scene: T.Scene, kit: Kit, i: number) {
   box(0, 2.09, .1, 1.16, .26, .96, trim);
   box(-.2, 1.93, .53, .45, .26, .17, trim);
   box(.09, 2.03, .62, .2, .2, .11, gold, false, Math.PI / 4);
-  box(.09, 2.03, .69, .11, .11, .04, inks[i], true, Math.PI / 4);
+  box(.09, 2.03, .69, .11, .11, .04, inks[i % inks.length], true, Math.PI / 4);
   for (let k = 0; k < 3; k++) box(.08, 1.5 + k * .14, .49, .07, .07, .07, gold);
   const body = b.build(root, kit);
   const h = new Blocks();

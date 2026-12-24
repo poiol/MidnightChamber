@@ -33,6 +33,7 @@ button:disabled { cursor: not-allowed; }
 .title-sub { margin-top: 3px; color: #c4b18c; font-family: "Cascadia Mono", Consolas, monospace; font-size: 8px; }
 .title-sub i { display: inline-block; width: 15px; height: 1px; margin: 0 5px 3px; background: #a36c3f; }
 .event-banner { position: absolute; z-index: 4; top: 72px; left: 50%; display: flex; flex-direction: column; align-items: center; gap: 7px; width: min(760px, 58vw); min-height: 132px; padding: 17px 24px 18px; transform: translateX(-50%); border: 1px solid #8b7047; border-left: 5px solid #c18a4d; background: rgba(17, 21, 19, .98); box-shadow: 4px 4px 0 rgba(8, 9, 8, .78), 0 12px 34px rgba(0, 0, 0, .3); text-align: center; }
+.event-banner.in-room { top: 14px; width: min(760px, calc(100vw - 520px)); min-height: 124px; }
 .event-kicker { display: inline-flex; align-items: center; gap: 8px; color: #9be0c8; font: 700 11px "Cascadia Mono", Consolas, monospace; }
 .event-kicker svg { color: #f0c372; }
 .event-banner strong { color: #f5d99f; font-size: 32px; font-weight: 850; line-height: 1.2; }
@@ -117,6 +118,10 @@ button:disabled { cursor: not-allowed; }
 .avatar-1 { --seat-color: #ffdd8a; }
 .avatar-2 { --seat-color: #5cf1c6; }
 .avatar-3 { --seat-color: #d09aff; }
+.avatar-4 { --seat-color: #63b9ff; }
+.avatar-5 { --seat-color: #f08cbd; }
+.avatar-6 { --seat-color: #b4dc64; }
+.avatar-7 { --seat-color: #eb8e4d; }
 .avatar-tag { transform: translate(-50%, -115%); }
 .avatar-tag.is-self { border: 2px solid #5de0bd; border-left: 4px solid #5de0bd; background: rgba(16, 54, 47, .98); box-shadow: 0 0 16px rgba(63, 224, 186, .35), 2px 2px 0 rgba(6, 7, 6, .65); }
 .avatar-tag.is-self strong { color: #e2fff4; }
@@ -128,6 +133,11 @@ button:disabled { cursor: not-allowed; }
 .home-heading > strong { color: #eee0bf; font-size: 18px; font-weight: 800; }
 .eyebrow { display: inline-flex; align-items: center; gap: 6px; color: #c7a367; font-family: "Cascadia Mono", Consolas, monospace; font-size: 9px; font-weight: 700; }
 .home-controls { display: grid; grid-template-columns: minmax(130px, .85fr) auto auto minmax(220px, 1.2fr) auto; align-items: end; gap: 9px; }
+.home-footer { grid-column: 1 / -1; display: flex; align-items: center; justify-content: flex-end; gap: 14px; min-width: 0; margin-top: 1px; }
+.home-footer > small { color: #a7a394; font-size: 8px; line-height: 1.4; text-align: right; }
+.home-footer > small a { color: #d1b779; text-decoration: underline; text-underline-offset: 2px; }
+.github-link { display: inline-flex; align-items: center; gap: 5px; color: #b9cfbc; font-size: 9px; font-weight: 700; text-decoration: none; }
+.github-link:hover { color: #f0d28c; }
 .player-name { display: block; min-width: 0; color: #c8bdab; font-size: 10px; font-weight: 650; }
 .player-name input, .join-box input { width: 100%; height: 38px; margin-top: 5px; padding: 0 10px; border: 1px solid #625a4b; outline: none; background: #20221f; color: #eee0c0; font-size: 12px; }
 .player-name input:focus, .join-box input:focus { border-color: #b78c56; }
@@ -279,6 +289,7 @@ button:disabled { cursor: not-allowed; }
   .scene-title { display: none; }
   .scene-vignette { background: linear-gradient(180deg, rgba(12, 14, 13, .09), transparent 18%, transparent 79%, rgba(12, 14, 13, .08)); }
   .event-banner { top: 51px; width: min(370px, calc(100% - 16px)); min-height: 72px; gap: 4px; padding: 8px 9px 9px; }
+  .event-banner.in-room { top: 51px; width: min(370px, calc(100% - 16px)); }
   .event-kicker { gap: 5px; font-size: 8px; }
   .event-kicker svg { width: 12px; height: 12px; }
   .event-banner strong { font-size: 16px; }
@@ -297,6 +308,9 @@ button:disabled { cursor: not-allowed; }
   .home-dock, .room-dock { right: 0; bottom: 0; left: 0; width: 100%; max-height: 56dvh; overflow-x: hidden; overflow-y: auto; padding: 10px 11px max(10px, env(safe-area-inset-bottom)); border-right: 0; border-bottom: 0; border-left: 0; box-shadow: 0 -3px 0 rgba(8, 9, 8, .65); }
   .home-dock { display: block; min-height: 0; }
   .home-heading { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; padding: 0 0 7px; border-right: 0; border-bottom: 1px solid #514434; }
+  .home-footer { justify-content: space-between; gap: 8px; margin-top: 8px; }
+  .home-footer > small { max-width: 74%; font-size: 7px; text-align: left; }
+  .github-link { flex: 0 0 auto; font-size: 8px; }
   .home-heading > strong { font-size: 14px; }
   .home-controls { display: grid; grid-template-columns: minmax(0, 1fr); align-items: end; gap: 7px; margin-top: 8px; }
   .player-name input, .join-box input { height: 34px; margin-top: 4px; font-size: 11px; }
@@ -307,6 +321,7 @@ button:disabled { cursor: not-allowed; }
   .join-box .secondary { min-height: 34px; }
   .practice { min-height: 32px; grid-column: 1 / -1; justify-self: start; font-size: 9px; }
   .room-dock { min-height: 0; }
+  .seat-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .room-head { align-items: center; gap: 8px; }
   .room-head h2 { margin-top: 3px; font-size: 15px; }
   .room-actions { flex: 0 0 auto; gap: 4px; }

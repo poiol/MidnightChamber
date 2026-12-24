@@ -9,7 +9,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`. To test a full table, open the room link from four separate browser profiles or devices; a room starts only when all four seats are online.
+Open `http://localhost:5173`. Private rooms support three to eight players. Share the room link with at least two other players; a match starts when every occupied seat is online.
 
 ## Character models
 

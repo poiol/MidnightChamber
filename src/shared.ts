@@ -85,7 +85,7 @@ export const TALENTS: Talent[] = [
     id: "lucky",
     name: "幸运偏差",
     mark: "12",
-    description: "每轮第一次打出空弹后获得一件随机道具。",
+    description: "每轮第一次打出空弹后，有 50% 概率获得一件随机道具。",
   },
   {
     id: "heavyhand",
@@ -110,6 +110,96 @@ export const TALENTS: Talent[] = [
     name: "幸运护符",
     mark: "16",
     description: "每轮第一次受到实弹伤害时，有 25% 概率抵消 1 点伤害。",
+  },
+  {
+    id: "steadyhand",
+    name: "稳枪手",
+    mark: "稳",
+    description: "每轮第一次打出空弹时，有 40% 概率扳回实弹。",
+  },
+  {
+    id: "trickreload",
+    name: "拆弹巧手",
+    mark: "拆",
+    description: "每轮第一次重新装弹不消耗主行动。",
+  },
+  {
+    id: "frugal",
+    name: "精打细算",
+    mark: "省",
+    description: "每轮第一次付费使用道具时，有 40% 概率不计入额度。",
+  },
+  {
+    id: "packrat",
+    name: "囤货客",
+    mark: "囤",
+    description: "道具持有上限提高到 5 件。",
+  },
+  {
+    id: "executioner",
+    name: "收割者",
+    mark: "收",
+    description: "每次淘汰对手后恢复 1 点耐久，最多恢复到耐久上限。",
+  },
+  {
+    id: "secondwind",
+    name: "回光客",
+    mark: "回",
+    description: "每轮第一次降至 2 点耐久或更低时，恢复 1 点。",
+  },
+  {
+    id: "berserker",
+    name: "孤注武者",
+    mark: "狂",
+    description: "以 3 点耐久开局；每轮第一次打出实弹额外造成 1 点伤害。",
+  },
+  {
+    id: "bodyguard",
+    name: "护桌人",
+    mark: "护",
+    description: "每轮第一次受到实弹伤害时，有 35% 概率抵消 1 点。",
+  },
+  {
+    id: "stalker",
+    name: "猎迹者",
+    mark: "猎",
+    description: "连续两次对同一对手开火时，第二次若为实弹则额外造成 1 点伤害；每轮限一次。",
+  },
+  {
+    id: "bountyhunter",
+    name: "悬赏客",
+    mark: "赏",
+    description: "每次淘汰对手时，有 50% 概率获得随机道具。",
+  },
+  {
+    id: "slowburn",
+    name: "余烬酒客",
+    mark: "余",
+    description: "每轮第一次重新装弹时，有 40% 概率恢复 1 点耐久。",
+  },
+  {
+    id: "watchful",
+    name: "听风人",
+    mark: "听",
+    description: "每轮第一次被实弹瞄准时，有 35% 概率令其变为空弹。",
+  },
+  {
+    id: "tavernregular",
+    name: "酒馆常客",
+    mark: "常",
+    description: "每轮开始时，有 30% 概率获得一件随机道具。",
+  },
+  {
+    id: "catlike",
+    name: "猫步客",
+    mark: "轻",
+    description: "每轮第一次受到致命伤害时，有 30% 概率以 1 点耐久活下。",
+  },
+  {
+    id: "hotblood",
+    name: "热血客",
+    mark: "热",
+    description: "耐久首次降至 2 点或更低后，下一发实弹额外造成 1 点伤害。",
   },
 ];
 
@@ -192,6 +282,84 @@ export const ITEMS: Item[] = [
     mark: "时",
     description: "下一次受到致命伤害时，有 50% 概率保留 1 点耐久。",
   },
+  {
+    id: "burst",
+    name: "连发装置",
+    mark: "连",
+    description: "下次开火连续打出两发；至少需要两发剩余弹药。",
+  },
+  {
+    id: "overcharge",
+    name: "火药加码",
+    mark: "爆",
+    description: "下一发实弹额外造成 1 点伤害。",
+  },
+  {
+    id: "reserve",
+    name: "备用弹壳",
+    mark: "备",
+    description: "向弹膛补入两发随机弹种，最多保留 8 发。",
+  },
+  {
+    id: "voucher",
+    name: "续杯券",
+    mark: "券",
+    description: "本轮道具使用额度增加 1 次。",
+  },
+  {
+    id: "mark",
+    name: "悬赏标记",
+    mark: "标",
+    description: "指定一名对手；其下次受到的实弹伤害增加 1 点。",
+  },
+  {
+    id: "swindle",
+    name: "扒手袖口",
+    mark: "偷",
+    description: "从指定对手背包随机偷走一件道具。",
+  },
+  {
+    id: "blankseal",
+    name: "哑火封条",
+    mark: "哑",
+    description: "令自己下一发子弹必为空弹。",
+  },
+  {
+    id: "luckyshot",
+    name: "银弹预言",
+    mark: "银",
+    description: "令自己下一发子弹必为实弹。",
+  },
+  {
+    id: "highroller",
+    name: "豪赌圣杯",
+    mark: "赌",
+    description: "四选一随机结果：恢复 1 点、获得插板、获得道具或损失 1 点。",
+  },
+  {
+    id: "silverbullet",
+    name: "穿甲弹",
+    mark: "穿",
+    description: "下一发实弹无视防弹插板。",
+  },
+  {
+    id: "mirrorplate",
+    name: "镜面护符",
+    mark: "镜",
+    description: "抵挡下一发实弹，并反转攻击者的下一发弹种。",
+  },
+  {
+    id: "contract",
+    name: "血契酒票",
+    mark: "契",
+    description: "损失 1 点耐久，换取两件随机道具；不能致死。",
+  },
+  {
+    id: "snapshot",
+    name: "窥弹符",
+    mark: "窥",
+    description: "查看指定对手的下一发弹种，仅自己可见。",
+  },
 ];
 
 export const ROUND_EVENTS: RoundEvent[] = [
@@ -249,6 +417,61 @@ export const ROUND_EVENTS: RoundEvent[] = [
     id: "jackpot",
     name: "酒馆分红",
     description: "每位存活玩家各有 25% 概率立刻获得一件随机道具。",
+  },
+  {
+    id: "blackout",
+    name: "烛火熄灭",
+    description: "本轮隐藏下一发弹种提示，弹药数量仍正常显示。",
+  },
+  {
+    id: "rapidfire",
+    name: "连发回合",
+    description: "每位玩家本轮第一次开火都会追加一发。",
+  },
+  {
+    id: "doubletime",
+    name: "续杯时刻",
+    description: "本轮每位玩家的道具使用额度增加 1 次。",
+  },
+  {
+    id: "moonshield",
+    name: "月光护幕",
+    description: "本轮每位玩家第一次受到实弹命中时，抵消 1 点伤害。",
+  },
+  {
+    id: "openbar",
+    name: "掌柜請客",
+    description: "本轮每位玩家第一次使用道具不计入额度。",
+  },
+  {
+    id: "reversehour",
+    name: "逆时针",
+    description: "本轮每位玩家的第一发子弹都会反转弹种。",
+  },
+  {
+    id: "tavernstock",
+    name: "后厨开仓",
+    description: "每位存活玩家各有 50% 概率获得一件随机道具。",
+  },
+  {
+    id: "bountywave",
+    name: "连环悬赏",
+    description: "本轮每位玩家第一次造成伤害后，获得一件随机道具。",
+  },
+  {
+    id: "lastdance",
+    name: "最后一舞",
+    description: "本轮每位玩家第一次受到致命伤害时，有 20% 概率以 1 点耐久活下。",
+  },
+  {
+    id: "prizefight",
+    name: "拳台之夜",
+    description: "本轮每位玩家第一次打出实弹时，额外造成 1 点伤害。",
+  },
+  {
+    id: "poker",
+    name: "全场梭哈",
+    description: "每位玩家本轮第一次打出空弹时，有 50% 概率获得随机道具。",
   },
 ];
 

@@ -65,11 +65,11 @@ const created = await response.json();
 assert.match(created.code, /^[A-HJ-NP-Z2-9]{6}$/);
 
 const peers = [await connect(created.code, "房主", created.token)];
-for (let index = 2; index <= 4; index += 1) {
+for (let index = 2; index <= 8; index += 1) {
   peers.push(await connect(created.code, `夜客${index}`, token()));
 }
 
-await waitUntil(peers[0], message => message.room?.players.length === 4, "four seats");
+await waitUntil(peers[0], message => message.room?.players.length === 8, "eight seats");
 assert.ok(peers[0].latest.room.players.every((player) => !player.characterKey), "lobby does not reveal character assignments");
 const lobbyIds = peers[0].latest.room.players.map(player => player.id);
 const assertMasked = message => {
@@ -78,6 +78,8 @@ const assertMasked = message => {
     assert.ok(!json.includes(value), "no lobby names, identifiers, credentials or host flags");
   }
 };
+const spectator = await connect(created.code, "观众", token());
+assert.equal(spectator.latest.isSpectator, true, "ninth joiner should be a spectator at the eight-seat cap");
 send(peers[0], { type: "start" });
 await Promise.all(peers.map((peer) => waitUntil(peer, (message) => message.room?.phase === "talent", "talent draft")));
 
@@ -85,7 +87,7 @@ for (const peer of peers) {
   assertMasked(peer.latest);
   assert.ok(peer.latest.room.players.every(p => p.talentId === null));
   const characterKeys = peer.latest.room.players.map((player) => player.characterKey);
-  assert.equal(new Set(characterKeys).size, 4, "each match has four unique characters");
+  assert.equal(new Set(characterKeys).size, 8, "each match has eight unique characters");
   assert.ok(characterKeys.every((key) => characterRoster.some((character) => character.key === key)));
   assert.ok(peer.latest.room.players.every((player) => {
     const character = characterRoster.find((entry) => entry.key === player.characterKey);
@@ -148,8 +150,6 @@ assert.equal(
 assert.ok(peers.every((peer) => !("ammoRemaining" in peer.latest.room.players.find(p => p.id === reloadId))),
   "reload state remains private to its owner");
 
-const spectator = await connect(created.code, "观众", token());
-assert.equal(spectator.latest.isSpectator, true, "late joiner should be a spectator");
 assert.equal(spectator.latest.self, null, "spectator should not receive private player data");
 assertMasked(spectator.latest);
 
@@ -189,4 +189,27 @@ for (const peer of [...peers, spectator, returnedPeer]) {
   if (peer.socket.readyState < WebSocket.CLOSING) peer.socket.close();
 }
 
-console.log(`Room ${created.code}: masked draft, target IDs, shot effects, spectator and reconnect passed.`);
+const minResponse = await fetch(new URL("/api/rooms", origin), {
+  method: "POST",
+  headers: { "content-type": "application/json" },
+  body: JSON.stringify({ name: "房主" }),
+});
+assert.equal(minResponse.status, 200, "minimum-size room creation should succeed");
+const minRoom = await minResponse.json();
+const minPeers = [await connect(minRoom.code, "房主", minRoom.token)];
+for (let index = 2; index <= 3; index += 1) {
+  minPeers.push(await connect(minRoom.code, `夜客${index}`, token()));
+}
+await waitUntil(minPeers[0], message => message.room?.players.length === 3, "three seats");
+send(minPeers[0], { type: "start" });
+await Promise.all(minPeers.map(peer => waitUntil(peer, message => message.room?.phase === "talent", "three-player talent draft")));
+for (const peer of minPeers) {
+  send(peer, { type: "choose_talent", talentId: peer.latest.self.talentChoices[0] });
+}
+await Promise.all(minPeers.map(peer => waitUntil(peer, message => message.room?.phase === "playing", "three-player match start")));
+assert.equal(minPeers[0].latest.room.players.length, 3, "three players can start a match");
+for (const peer of minPeers) {
+  if (peer.socket.readyState < WebSocket.CLOSING) peer.socket.close();
+}
+
+console.log(`Room ${created.code}: 8-player cap, masked draft, targeting, shots, spectators and reconnect passed. Minimum-size room ${minRoom.code} also started with 3 players.`);

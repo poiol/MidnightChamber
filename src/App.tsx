@@ -6,16 +6,90 @@ import * as THREE from "three";
 import { useCallback, useEffect, useRef, useState } from "react";
 import characters from "./data/characters.json";
 import { ITEMS, ROUND_EVENTS, TALENTS, type ClientMessage, type Effect, type LogEntry, type PublicRoom, type RoomMessage, type SelfState } from "./shared";
-import { adventurer, inks, Kit, positions, revolver } from "./voxels";
+import { adventurer, inks, Kit, positions, positionsForCount, revolver } from "./voxels";
 
 const ROOM_KEY_PREFIX = "midnight-chamber:room:";
 const SHOWCASE_KEYS = ["Amiya", "Texas", "Exusiai", "Ch'en"]
   .map(name => characters.find(character => character.nameEn === name)?.key)
   .filter((key): key is string => Boolean(key));
+function GitHubMark() {
+  return <svg aria-hidden="true" viewBox="0 0 24 24" width="15" height="15" fill="currentColor">
+    <path d="M12 .9a11.1 11.1 0 0 0-3.51 21.63c.56.1.76-.24.76-.54v-2.1c-3.1.67-3.76-1.31-3.76-1.31-.51-1.29-1.24-1.63-1.24-1.63-1.01-.69.08-.68.08-.68 1.12.08 1.71 1.15 1.71 1.15 1 .1.68 2.49 3.9 1.75.1-.72.4-1.21.72-1.49-2.48-.28-5.09-1.24-5.09-5.53 0-1.22.44-2.21 1.15-2.99-.12-.28-.5-1.42.11-2.96 0 0 .94-.3 3.05 1.14a10.6 10.6 0 0 1 5.55 0c2.11-1.44 3.05-1.14 3.05-1.14.61 1.54.23 2.68.11 2.96.72.78 1.15 1.77 1.15 2.99 0 4.3-2.62 5.24-5.12 5.52.4.35.76 1.03.76 2.08v3.09c0 .3.2.65.77.54A11.1 11.1 0 0 0 12 .9Z" />
+  </svg>;
+}
 function token() { return [...crypto.getRandomValues(new Uint8Array(24))].map(b => b.toString(16).padStart(2, "0")).join(""); }
 function guestName() { return `夜客-${token().slice(0, 4).toUpperCase()}`; }
 function roomFromUrl() { return new URLSearchParams(location.search).get("room")?.toUpperCase() ?? ""; }
 function roomToken(code: string) { return localStorage.getItem(`${ROOM_KEY_PREFIX}${code}`); }
+type SoundCue = "round" | "item" | "loot" | "live" | "blank" | "damage" | "death";
+let soundContext: AudioContext | null = null;
+function unlockSounds() {
+  if (typeof window === "undefined" || !window.AudioContext) return;
+  soundContext ??= new AudioContext();
+  if (soundContext.state === "suspended") void soundContext.resume().catch(() => {});
+}
+function playSound(cue: SoundCue) {
+  const context = soundContext;
+  if (!context) return;
+  if (context.state === "suspended") void context.resume().catch(() => {});
+  const now = context.currentTime + .015;
+  const tone = (frequency: number, duration: number, wave: OscillatorType, volume: number, delay = 0, endFrequency?: number) => {
+    const start = now + delay;
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    oscillator.type = wave;
+    oscillator.frequency.setValueAtTime(frequency, start);
+    if (endFrequency) oscillator.frequency.exponentialRampToValueAtTime(endFrequency, start + duration);
+    gain.gain.setValueAtTime(.0001, start);
+    gain.gain.exponentialRampToValueAtTime(volume, start + .008);
+    gain.gain.exponentialRampToValueAtTime(.0001, start + duration);
+    oscillator.connect(gain).connect(context.destination);
+    oscillator.start(start);
+    oscillator.stop(start + duration + .02);
+  };
+  const noise = (duration: number, volume: number, cutoff: number) => {
+    const buffer = context.createBuffer(1, Math.ceil(context.sampleRate * duration), context.sampleRate);
+    const samples = buffer.getChannelData(0);
+    for (let i = 0; i < samples.length; i += 1) samples[i] = Math.random() * 2 - 1;
+    const source = context.createBufferSource();
+    const filter = context.createBiquadFilter();
+    const gain = context.createGain();
+    source.buffer = buffer;
+    filter.type = "lowpass";
+    filter.frequency.value = cutoff;
+    gain.gain.setValueAtTime(volume, now);
+    gain.gain.exponentialRampToValueAtTime(.0001, now + duration);
+    source.connect(filter).connect(gain).connect(context.destination);
+    source.start(now);
+    source.stop(now + duration + .02);
+  };
+  if (cue === "round") {
+    tone(520, .18, "triangle", .045);
+    tone(780, .24, "triangle", .04, .1);
+    tone(1040, .18, "sine", .025, .2);
+  } else if (cue === "item") {
+    tone(680, .075, "square", .025);
+    tone(980, .13, "triangle", .04, .065);
+  } else if (cue === "loot") {
+    tone(820, .1, "triangle", .045);
+    tone(1120, .13, "triangle", .04, .075);
+    tone(1480, .16, "sine", .03, .15);
+  } else if (cue === "live") {
+    noise(.12, .12, 1500);
+    tone(135, .16, "sawtooth", .08, 0, 52);
+  } else if (cue === "blank") {
+    tone(420, .07, "square", .045, 0, 165);
+    tone(820, .025, "triangle", .022, .015, 480);
+  } else if (cue === "damage") {
+    tone(240, .13, "sine", .07, 0, 82);
+    tone(760, .08, "triangle", .038, .045, 460);
+  } else {
+    noise(.2, .14, 620);
+    tone(100, .32, "sawtooth", .11, 0, 38);
+    tone(780, .12, "triangle", .04, .08, 370);
+    tone(540, .14, "triangle", .035, .17, 260);
+  }
+}
 type Fx = Effect & { key: string; text: string };
 type Actor = ReturnType<typeof adventurer> & {
   model: THREE.Object3D | null;
@@ -78,9 +152,11 @@ function disposeAvatar(root: THREE.Object3D) {
 
 function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; self: SelfState | null; logs: LogEntry[]; onAim: (id: string) => boolean }) {
   const host = useRef<HTMLDivElement>(null);
+  const eventBanner = useRef<HTMLDivElement>(null);
   const [fx, setFx] = useState<Fx | null>(null);
   const [focusedId, setFocusedId] = useState("");
   const lastLog = useRef("");
+  const lastRoundCue = useRef("");
   const healthHistory = useRef(new Map<string, number>());
   const coinBurst = useRef<(index: number, count: number, seed: string) => void>(() => {});
   const clearCoinField = useRef<() => void>(() => {});
@@ -105,8 +181,8 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
   } | null>(null);
   const aimState = useRef({ shooterId: "", targetId: "", enabled: false });
   aimState.current = { shooterId: room?.turnPlayerId ?? "", targetId: focusedId, enabled: room?.phase === "playing" };
-  const displayKeys = room && room.phase !== "lobby"
-    ? room.players.slice(0, 4).map(player => player.characterKey ?? "")
+  const displayKeys = room
+    ? room.players.map((player, index) => player.characterKey ?? SHOWCASE_KEYS[index % SHOWCASE_KEYS.length] ?? "")
     : SHOWCASE_KEYS;
   const displaySignature = displayKeys.join("|");
   useEffect(() => {
@@ -275,24 +351,36 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
     addBox([0, 1.42, 0], [5, .2, 5], 0xb8773c, table);
     addBox([0, 1.56, 0], [4.72, .12, 4.72], 0x25766e, table);
     for (const angle of Array.from({ length: 8 }, (_, k) => k * Math.PI / 4)) addBox([Math.cos(angle) * 2.42, 1.64, Math.sin(angle) * 2.42], [.12, .12, .12], 0xf1c96f, table, mat(0xf1c96f, .3, .8));
-    for (let k = 0; k < 4; k++) { addBox([-1.45 + k * .95, 1.68, -.28 + (k % 2) * .08], [.7, .06, .95], k % 2 ? 0xf2dfbd : 0xefe5cc, table); addBox([-1.3 + k * .95, 1.72, -.22 + (k % 2) * .08], [.18, .025, .65], [0xc85848, 0x3a6ab8, 0xc85848, 0x3a6ab8][k], table); }
+    positionsForCount(8).forEach(([seatX, seatZ, yaw], k) => {
+      const radius = Math.hypot(seatX, seatZ) || 1;
+      const x = seatX / radius * 1.72, z = seatZ / radius * 1.72;
+      const mat = addBox([x, 1.68, z], [.68, .06, .82], k % 2 ? 0xf2dfbd : 0xefe5cc, table);
+      mat.rotation.y = yaw;
+      const stripe = addBox([x, 1.72, z], [.16, .025, .62], [0xc85848, 0x3a6ab8, 0x3b8a62, 0xd18b32][k % 4], table);
+      stripe.rotation.y = yaw;
+    });
     for (let k = 0; k < 5; k++) addBox([1.05 + (k % 2) * .22, 1.68 + Math.floor(k / 2) * .07, .58], [.34, .05, .34], [0xd14f46, 0x4bc1b3, 0xd4aa48][k % 3], table);
     const eyeGeometry = new THREE.BoxGeometry(.2, .035, .035);
     const eyeMaterial = new THREE.MeshBasicMaterial({ color: 0x211719, depthTest: false });
-    actors.current = [0, 1, 2, 3].map(i => {
-      const seat = adventurer(scene, kit, i);
-      const [x, z] = positions[i];
+    const maximumSeats = positionsForCount(8);
+    actors.current = maximumSeats.map((position, i) => {
+      const seat = adventurer(scene, kit, i, position);
+      seat.root.visible = false;
+      seat.root.userData.avatarReady = false;
+      const [x, z] = position;
       const gun = new THREE.Group();
       const gunModel = new THREE.Group();
       gunModel.rotation.x = Math.PI / 2;
       revolver(gunModel, kit);
       gun.add(gunModel);
       gun.scale.setScalar(.36);
-      const gunRest = new THREE.Vector3(x ? Math.sign(x) * 2.12 : 0, 1.7, z ? Math.sign(z) * 2.12 : 0);
+      const radius = Math.hypot(x, z) || 1;
+      const gunRest = new THREE.Vector3(x / radius * 2.12, 1.7, z / radius * 2.12);
       gun.position.copy(gunRest);
       const dx = -gunRest.x, dz = -gunRest.z;
       const gunRestYaw = Math.atan2(-dz, dx);
       gun.rotation.y = gunRestYaw;
+      gun.visible = false;
       table.add(gun);
       const focusRing = new THREE.Mesh(
         new THREE.RingGeometry(1.03, 1.13, 8),
@@ -325,7 +413,7 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
       burst.add(p);
     }
     const playSpark = (index: number, seed: string) => {
-      const [x, z] = positions[index];
+      const [x, z] = positionsForCount(active.current.room?.players.length ?? SHOWCASE_KEYS.length)[index] ?? positions[index] ?? [0, 0, 0];
       burst.position.set(x, 2.2, z + tableOffsetZ);
       burst.userData.startedAt = performance.now() / 1000;
       burst.userData.seed = seed;
@@ -368,7 +456,7 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
       coinMesh.instanceMatrix.needsUpdate = true;
     };
     const emitCoins = (index: number, count: number, seed: string) => {
-      const [x, z] = positions[index];
+      const [x, z] = positionsForCount(active.current.room?.players.length ?? SHOWCASE_KEYS.length)[index] ?? positions[index] ?? [0, 0, 0];
       let randomState = [...seed].reduce((value, char) => (value * 31 + char.charCodeAt(0)) >>> 0, 2166136261);
       const random = () => {
         randomState = (randomState * 1664525 + 1013904223) >>> 0;
@@ -431,12 +519,32 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
     const loop = () => {
       timer.update();
       const delta = timer.getDelta(), t = timer.getElapsed();
+      const roomState = active.current.room;
+      const seatLayout = positionsForCount(roomState?.players.length ?? SHOWCASE_KEYS.length);
       actors.current.forEach((actor, i) => {
+        const seat = seatLayout[i];
+        const player = roomState?.players[i];
+        const tag = player ? tagNodes.current.get(player.id) : undefined;
+        if (!seat || !actor.root.userData.avatarReady) {
+          actor.root.visible = false;
+          actor.gun.visible = false;
+          actor.focusRing.visible = false;
+          if (tag) tag.style.visibility = "hidden";
+          return;
+        }
+        actor.root.visible = true;
+        actor.gun.visible = true;
+        if (tag) tag.style.visibility = "visible";
+        const [seatX, seatZ, yaw] = seat;
+        const seatRadius = Math.hypot(seatX, seatZ) || 1;
+        actor.gunRest.set(seatX / seatRadius * 2.12, 1.7, seatZ / seatRadius * 2.12);
+        actor.gunRestYaw = Math.atan2(actor.gunRest.z, -actor.gunRest.x);
+        actor.gun.position.x = actor.gunRest.x;
+        actor.gun.position.z = actor.gunRest.z;
         const deathAt = Number(actor.root.userData.deathAt ?? 0);
         if (deathAt > 0) {
           const fall = Math.min(1, Math.max(0, (performance.now() / 1000 - deathAt) / .62));
           const easedFall = fall * fall * (3 - 2 * fall);
-          const [seatX, seatZ, yaw] = positions[i];
           outward.set(seatX, 0, seatZ).normalize();
           fallAxis.crossVectors(worldUp, outward).normalize();
           fallRotation.setFromAxisAngle(fallAxis, easedFall * Math.PI / 2);
@@ -444,16 +552,20 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
           actor.root.quaternion.copy(fallRotation).multiply(seatRotation);
           actor.root.position.set(seatX + outward.x * .2 * easedFall, 0, seatZ + tableOffsetZ + outward.z * .2 * easedFall);
         } else {
-          const [seatX, seatZ, yaw] = positions[i];
           actor.root.quaternion.setFromAxisAngle(worldUp, yaw);
           actor.root.position.set(seatX, 0, seatZ + tableOffsetZ);
         }
-        const player = active.current.room?.players[i];
-        const tag = player ? tagNodes.current.get(player.id) : undefined;
         if (tag) {
           const projected = new THREE.Vector3(actor.root.position.x, 4.08, actor.root.position.z).project(camera);
-          tag.style.left = `${(projected.x * .5 + .5) * container.clientWidth}px`;
-          tag.style.top = `${(1 - (projected.y * .5 + .5)) * container.clientHeight}px`;
+          const left = (projected.x * .5 + .5) * container.clientWidth;
+          let top = (1 - (projected.y * .5 + .5)) * container.clientHeight;
+          const banner = eventBanner.current?.getBoundingClientRect();
+          if (banner && left + tag.offsetWidth / 2 > banner.left && left - tag.offsetWidth / 2 < banner.right) {
+            const labelTop = top - tag.offsetHeight * 1.15;
+            if (labelTop < banner.bottom + 8) top = banner.bottom + 8 + tag.offsetHeight * 1.15;
+          }
+          tag.style.left = `${left}px`;
+          tag.style.top = `${top}px`;
         }
         actor.head.rotation.z = Math.sin(t * .65 + i) * .018;
         actor.body.rotation.z = Math.sin(t * .45 + i * 2) * .012;
@@ -461,7 +573,6 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
         for (const pose of actor.poseBones) {
           pose.bone.rotation.z = pose.restZ + Math.sin(t * 1.15 + i * .8) * pose.sway;
         }
-        const roomState = active.current.room;
         const shooter = roomState?.players.find(player => player.id === aimState.current.shooterId);
         const targetIndex = roomState?.players.findIndex(player => player.id === aimState.current.targetId) ?? -1;
         const aiming = aimState.current.enabled && shooter?.id === roomState?.players[i]?.id && targetIndex >= 0;
@@ -471,7 +582,8 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
         const lifted = aimedIndex >= 0;
         let desiredYaw = actor.gunRestYaw;
         if (aimedIndex >= 0) {
-          const targetPosition = positions[aimedIndex];
+          const targetPosition = seatLayout[aimedIndex];
+          if (!targetPosition) return;
           const dx = targetPosition[0] - actor.gunRest.x;
           const dz = targetPosition[1] - actor.gunRest.z;
           desiredYaw = Math.atan2(-dz, dx);
@@ -598,13 +710,19 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
       if (cancelled) return;
       const loader = new GLTFLoader();
       loader.setMeshoptDecoder(MeshoptDecoder);
-      displayKeys.forEach((key, index) => {
-        const actor = actors.current[index];
+      actors.current.forEach((actor, index) => {
+        const key = displayKeys[index] ?? "";
         const character = characterByKey(key);
-        if (!actor || !character || (actor.root.userData.characterKey === character.key && actor.model)) return;
+        if (character && actor.root.userData.characterKey === character.key && actor.model) {
+          actor.root.userData.avatarReady = true;
+          return;
+        }
 
         actor.requestId += 1;
         const requestId = actor.requestId;
+        actor.root.visible = false;
+        actor.gun.visible = false;
+        actor.root.userData.avatarReady = false;
         actor.mixer?.stopAllAction();
         actor.mixer = null;
         actor.rigAction = null;
@@ -616,7 +734,8 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
         }
         actor.body.visible = true;
         actor.head.visible = true;
-        actor.root.userData.characterKey = character.key;
+        actor.root.userData.characterKey = character?.key ?? "";
+        if (!character) return;
         void loader.loadAsync(character.model).then(gltf => {
           if (cancelled || actor.requestId !== requestId) {
             disposeAvatar(gltf.scene);
@@ -638,6 +757,7 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
           actor.root.add(group);
           actor.body.visible = false;
           actor.head.visible = false;
+          actor.root.userData.avatarReady = true;
           const idle = gltf.animations.find(clip => clip.name.toLowerCase() === "idle");
           group.traverse(object => {
             if (!(object instanceof THREE.Bone)) return;
@@ -652,7 +772,10 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
             actor.rigAction = actor.mixer.clipAction(idle).setEffectiveWeight(1).play();
           }
         }).catch(error => {
-          if (!cancelled) console.warn(`Could not load character model ${character.name}:`, error);
+          if (!cancelled && actor.requestId === requestId) {
+            actor.root.userData.avatarReady = true;
+            console.warn(`Could not load character model ${character.name}:`, error);
+          }
         });
       });
     }).catch(error => {
@@ -672,6 +795,17 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
   useEffect(() => {
     setFocusedId("");
   }, [room?.turnPlayerId, room?.round]);
+  useEffect(() => {
+    if (!room || room.phase !== "playing") {
+      lastRoundCue.current = "";
+      return;
+    }
+    const roundKey = `${room.code}:${room.round}`;
+    if (lastRoundCue.current !== roundKey) {
+      lastRoundCue.current = roundKey;
+      playSound("round");
+    }
+  }, [room?.code, room?.phase, room?.round]);
   useEffect(() => {
     if (!room) {
       healthHistory.current.clear();
@@ -696,6 +830,7 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
         if (actor.mixer) actor.mixer.timeScale = 0;
         coinBurst.current(index, 26, hit?.id ?? `${player.id}:${room.round}`);
         sparkBurst.current(index, hit?.id ?? player.id);
+        playSound("death");
       } else if (actor && player.health > 0) {
         actor.root.userData.deathAt = 0;
         actor.root.position.y = 0;
@@ -751,9 +886,13 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
     for (const entry of freshEffects) {
       const effect = entry.fx;
       if (!effect) continue;
+      if (effect.type === "use") playSound("item");
+      if (effect.type === "loot") playSound("loot");
+      if (effect.type === "focus") playSound("round");
       const index = room?.players.findIndex(player => player.id === effect.target) ?? -1;
       if (index >= 0) actors.current[index].root.userData.pulseAt = performance.now() / 1000;
       if (effect.type === "shot") {
+        playSound(effect.live ? "live" : "blank");
         const sourceIndex = room?.players.findIndex(player => player.id === effect.source) ?? -1;
         if (sourceIndex >= 0) {
           actors.current[sourceIndex].root.userData.pulseAt = performance.now() / 1000;
@@ -762,7 +901,10 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
           setFocusedId("");
         }
         const target = room?.players[index];
-        if (effect.damage > 0 && target && target.health > 0) coinBurst.current(index, 7, entry.id);
+        if (effect.damage > 0 && target && target.health > 0) {
+          coinBurst.current(index, 7, entry.id);
+          playSound("damage");
+        }
       }
       if (index >= 0) sparkBurst.current(index, entry.id);
     }
@@ -809,14 +951,14 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
       : null;
   return <div className="tavern" ref={host}>
     <div className="scene-vignette" />
-    <div className={`event-banner ${room?.eventId ?? "quiet"} ${fx ? "event-pulse" : ""}`}>
+    <div ref={eventBanner} className={`event-banner ${room ? "in-room" : ""} ${room?.eventId ?? "quiet"} ${fx ? "event-pulse" : ""}`}>
       <div className="event-kicker"><Sparkles size={15} />{room?.phase === "playing" ? `第 ${String(room.round).padStart(2, "0")} 轮 · 轮次事件` : "MIDNIGHT TAVERN · ROUND RULE"}</div>
       <strong>{room ? event.name : "午夜酒馆"}</strong>
-      <small>{room ? event.description : "四位夜客围桌入席，等待今晚的第一声枪响。"}</small>
+      <small>{room ? event.description : "3–8 位夜客围桌入席，等待今晚的第一声枪响。"}</small>
     </div>
     {callout && <div key={fx?.key ?? `${room?.round}:${room?.turnPlayerId}:${focusedId}`} className={`center-callout is-${callout.kind} ${fx ? "is-beat" : ""}`} aria-live="polite"><small>{callout.eyebrow}</small><strong>{callout.title}</strong><span>{callout.detail}</span></div>}
-    <div className="scene-title"><div className="pixel-title">午夜弹局</div><div className="title-sub">MIDNIGHT CHAMBER <i /> PRIVATE TABLE</div></div>
-    <div className="table-legend"><span />四人私桌 <b>{room ? `${room.players.length}/4` : "试玩"}</b></div>
+    {!room && <div className="scene-title"><div className="pixel-title">午夜弹局</div><div className="title-sub">MIDNIGHT CHAMBER <i /> PRIVATE TABLE</div></div>}
+    <div className="table-legend"><span />3–8 人私桌 <b>{room ? `${room.players.length}/8` : "私密房间"}</b></div>
     {featuredCharacter && (!room || room.phase === "lobby") && <aside className="character-inspector">
       <small>角色档案 / {featuredCharacter.profZh}</small>
       <strong>{featuredCharacter.name} <i>{featuredCharacter.nameEn}</i></strong>
@@ -836,7 +978,7 @@ function TavernScene({ room, self, logs, onAim }: { room: PublicRoom | null; sel
 }
 
 function App() {
-  const [code, setCode] = useState(roomFromUrl()), [room, setRoom] = useState<PublicRoom | null>(null), [self, setSelf] = useState<SelfState | null>(null), [spectator, setSpectator] = useState(false), [online, setOnline] = useState(false), [busy, setBusy] = useState(false), [toast, setToast] = useState<{ id: number; kind: "error" | "notice"; text: string } | null>(null), [aim, setAim] = useState(""), [jammer, setJammer] = useState(false), [now, setNow] = useState(Date.now());
+  const [code, setCode] = useState(roomFromUrl()), [room, setRoom] = useState<PublicRoom | null>(null), [self, setSelf] = useState<SelfState | null>(null), [spectator, setSpectator] = useState(false), [online, setOnline] = useState(false), [busy, setBusy] = useState(false), [toast, setToast] = useState<{ id: number; kind: "error" | "notice"; text: string } | null>(null), [aim, setAim] = useState(""), [targetItem, setTargetItem] = useState(""), [now, setNow] = useState(Date.now());
   const [logsOpen, setLogsOpen] = useState(false);
   const socket = useRef<WebSocket | null>(null), reconnect = useRef(true), retry = useRef<number | null>(null);
   const toastId = useRef(0);
@@ -858,9 +1000,11 @@ function App() {
   useEffect(() => { const c = roomFromUrl(), t = roomToken(c); if (c && t) connect(c, guestName(), t); const id = window.setInterval(() => setNow(Date.now()), 350); return () => { clearInterval(id); reconnect.current = false; if (retry.current) clearTimeout(retry.current); socket.current?.close(); }; }, [connect]);
   const send = (message: ClientMessage) => { if (socket.current?.readyState === WebSocket.OPEN) socket.current.send(JSON.stringify(message)); };
   const create = async (fillBots = false) => { setBusy(true); const who = guestName(); try { const response = await fetch("/api/rooms", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: who }) }); const result = await response.json() as { code?: string; token?: string; error?: string }; if (!response.ok || !result.code || !result.token) throw new Error(result.error ?? "开桌失败"); connect(result.code, who, result.token, fillBots); } catch (e) { setBusy(false); showToast(e instanceof Error ? e.message : "开桌失败", "error"); } };
-  const leave = () => { reconnect.current = false; send({ type: "leave" }); socket.current?.close(); socket.current = null; setRoom(null); setSelf(null); setOnline(false); setToast(null); history.replaceState({}, "", "/"); };
+  const leave = () => { reconnect.current = false; send({ type: "leave" }); socket.current?.close(); socket.current = null; setRoom(null); setSelf(null); setOnline(false); setToast(null); setTargetItem(""); history.replaceState({}, "", "/"); };
   const copy = async () => { if (!room) return; try { await navigator.clipboard.writeText(`${location.origin}/?room=${room.code}`); showToast("邀请链接已复制"); } catch { showToast(`房间码 ${room.code}`); } };
-  const selected = room?.players.find(p => p.id === aim), current = room?.players.find(p => p.id === room.turnPlayerId), canAct = !!(room?.phase === "playing" && !room.talentDraftPlayerId && self && current?.id === self.id && !spectator), canUseItem = canAct && !!self && (self.freeItemAvailable || self.paidItemUses < self.itemLimit), event = ROUND_EVENTS.find(e => e.id === room?.eventId) ?? ROUND_EVENTS[4], left = room?.deadlineAt ? Math.max(0, Math.ceil((room.deadlineAt - now) / 1000)) : 0;
+  const selected = room?.players.find(p => p.id === aim), current = room?.players.find(p => p.id === room.turnPlayerId), canAct = !!(room?.phase === "playing" && !room.talentDraftPlayerId && self && current?.id === self.id && !spectator), canUseItem = canAct && !!self && self.usedItemsThisRound < self.itemLimit, event = ROUND_EVENTS.find(e => e.id === room?.eventId) ?? ROUND_EVENTS[4], left = room?.deadlineAt ? Math.max(0, Math.ceil((room.deadlineAt - now) / 1000)) : 0;
+  const jammer = targetItem === "jammer";
+  const targetItemName = ITEMS.find(item => item.id === targetItem)?.name;
   const isBonusDraft = !!(room?.phase === "playing" && self && room.talentDraftPlayerId === self.id);
   const isInitialDraft = room?.phase === "talent";
   const canResolveTimeout = !!(room?.deadlineAt && left <= 0 && room &&
@@ -890,9 +1034,10 @@ function App() {
       window.removeEventListener("keydown", closeOnEscape);
     };
   }, [logsOpen]);
-  const action = (kind: "fire" | "reload") => { if (kind === "fire") { if (!aim) return showToast("先点击一位夜客"); send({ type: "action", action: "fire", targetId: aim }); } else send({ type: "action", action: "reload" }); setAim(""); };
+  const action = (kind: "fire" | "reload") => { if (kind === "fire") { if (!aim) return showToast("先点击一位夜客"); send({ type: "action", action: "fire", targetId: aim }); } else send({ type: "action", action: "reload" }); setAim(""); setTargetItem(""); };
   const logCount = visibleLogs.length;
   return <main className="game-shell"
+    onPointerDownCapture={unlockSounds}
     onTouchStart={event => { logGestureStart.current = event.changedTouches[0]?.clientX ?? null; }}
     onTouchEnd={event => {
       const start = logGestureStart.current, end = event.changedTouches[0]?.clientX;
@@ -901,20 +1046,45 @@ function App() {
       if (!logsOpen && start >= window.innerWidth - 24 && start - end > 72) setLogsOpen(true);
       else if (logsOpen && end - start > 72) setLogsOpen(false);
     }}>
-    <TavernScene room={room} self={self} logs={visibleLogs} onAim={id => { if (id === self?.id) { showToast("不能选择自己的座位"); return false; } if (jammer) { send({ type: "use_item", itemId: "jammer", targetId: id }); setJammer(false); } else setAim(id); return true; }} />
+    <TavernScene room={room} self={self} logs={visibleLogs} onAim={id => { if (id === self?.id) { showToast("不能选择自己的座位"); return false; } if (targetItem) { send({ type: "use_item", itemId: targetItem, targetId: id }); setTargetItem(""); setAim(""); } else setAim(id); return true; }} />
     <div className="ui-layer"><header className="topbar"><div className="brand-chip"><span className="sigil">✦</span><div><b>MIDNIGHT CHAMBER</b><small>午夜弹局 · 私桌</small></div></div>{room ? <div className="topbar-tools"><button className="log-toggle" aria-label={logsOpen ? "关闭战况日志" : "打开战况日志"} aria-expanded={logsOpen} aria-controls="battle-log" onClick={() => setLogsOpen(value => !value)}><ScrollText size={16} /><span>战况日志</span><b>{logCount}</b></button><div className="room-chip"><LockKeyhole size={13} />{room.code}<button onClick={copy} title="复制邀请链接" aria-label="复制邀请链接"><Copy size={14} /></button></div></div> : <div className="status-chip"><span />离线演示场</div>}</header>
     {!room && <section className="home-dock">
-      <div className="home-heading"><span className="eyebrow"><Flame size={13} />PRIVATE TABLE / 04</span><strong>今晚开局</strong></div>
+      <div className="home-heading"><span className="eyebrow"><Flame size={13} />PRIVATE TABLE / 03-08</span><strong>今晚开局</strong></div>
       <div className="home-controls">
         <button className="primary" disabled={busy} onClick={() => create()}><DoorOpen size={16} />创建私桌</button>
         <span className="home-divider">或输入房间码</span>
         <div className="join-box"><input aria-label="房间码" maxLength={6} value={code} placeholder="ROOM CODE" onChange={e => setCode(e.target.value.toUpperCase())} /><button className="secondary" disabled={busy} onClick={() => code.trim().toLowerCase() === "poipoi" ? create(true) : connect(code, guestName())}><ArrowRight size={16} />{code.trim().toLowerCase() === "poipoi" ? "测试对局" : "入席"}</button></div>
       </div>
+      <div className="home-footer"><a className="github-link" href="https://github.com/poiol" target="_blank" rel="noreferrer" title="打开 GitHub 主页" aria-label="打开 GitHub 主页"><GitHubMark /><span>GitHub</span></a><small>角色模型采用 <a href="https://creativecommons.org/licenses/by-nc/4.0/" target="_blank" rel="noreferrer">CC BY-NC 4.0</a> 非商业许可；本作是非官方同人，角色权利归原权利人。</small></div>
     </section>}
-    {room && <section className={`room-dock is-${room.phase}`}><div className="room-head"><div><span className="eyebrow"><Users size={13} />{spectator ? "观战席" : "PRIVATE TABLE"} / {room.players.length}/4</span><h2>{room.phase === "lobby" ? "等人入席" : room.phase === "talent" ? "选定你的天赋" : room.phase === "ended" ? "牌局散场" : `第 ${room.round} 轮 · ${event.name}`}</h2></div><div className="room-actions"><button className="ghost" onClick={copy}><Link2 size={14} />邀请</button><button className="ghost" onClick={leave}><X size={14} />离席</button></div></div>
-    {room.phase === "lobby" && <><div className="seat-row">{room.players.map((p, i) => <div className="seat-pill" key={p.id}><span style={{ background: inks[i] }}>{p.name[0]}</span><div><b>{p.name}</b><small>{p.online ? "已入席" : "离线"}</small></div>{p.host && <i title="大厅房主"><Ghost size={12} /></i>}</div>)}{Array.from({ length: 4 - room.players.length }, (_, i) => <div className="seat-pill empty" key={i}><span>?</span><div><b>等待夜客</b><small>分享链接入席</small></div></div>)}</div><div className="lobby-footer"><span>{spectator ? "你正在观战" : online ? "实时连接中" : "重连中"}</span>{self?.host && <button className="start-button" disabled={room.players.length < 4 || room.players.some(p => !p.online)} onClick={() => send({ type: "start" })}><Zap size={16} />洗牌并发牌</button>}</div></>}
+    {room && <section className={`room-dock is-${room.phase}`}><div className="room-head"><div><span className="eyebrow"><Users size={13} />{spectator ? "观战席" : "PRIVATE TABLE"} / {room.players.length}/8</span><h2>{room.phase === "lobby" ? "等人入席" : room.phase === "talent" ? "选定你的天赋" : room.phase === "ended" ? "牌局散场" : `第 ${room.round} 轮 · ${event.name}`}</h2></div><div className="room-actions"><button className="ghost" onClick={copy}><Link2 size={14} />邀请</button><button className="ghost" onClick={leave}><X size={14} />离席</button></div></div>
+    {room.phase === "lobby" && <><div className="seat-row">{room.players.map((p, i) => <div className="seat-pill" key={p.id}><span style={{ background: inks[i] }}>{p.name[0]}</span><div><b>{p.name}</b><small>{p.online ? "已入席" : "离线"}</small></div>{p.host && <i title="大厅房主"><Ghost size={12} /></i>}</div>)}{Array.from({ length: 8 - room.players.length }, (_, i) => <div className="seat-pill empty" key={i}><span>?</span><div><b>等待夜客</b><small>分享链接入席</small></div></div>)}</div><div className="lobby-footer"><span>{spectator ? "你正在观战" : online ? "实时连接中" : "重连中"}</span>{self?.host && <button className="start-button" disabled={room.players.length < 3 || room.players.some(p => !p.online)} onClick={() => send({ type: "start" })}><Zap size={16} />洗牌并发牌</button>}</div></>}
     {(isInitialDraft || isBonusDraft) && self && <div className="talent-draft"><div className="draft-note"><Sparkles size={18} /><div><b>{isBonusDraft ? "灵感迸发：选择额外天赋" : self.talentId ? `已选定「${TALENTS.find(t => t.id === self.talentId)?.name}」` : "从三张天赋中选一张"}</b><small>{isBonusDraft ? "仅本次选择对其他玩家保密" : self.talentId ? "等其他夜客完成选择，随后开始牌局" : "点选后立即锁定 · 只有你能看见这组三选一"}</small></div><span className="draft-status">{self.talentId && !isBonusDraft ? "已锁定" : "待选择"}</span></div><div className="talent-row">{self.talentChoices.map((id, i) => { const t = TALENTS.find(x => x.id === id)!; const chosen = !isBonusDraft && self.talentId === id; return <button key={id} className={`talent-card ${chosen ? "chosen" : ""}`} disabled={!!self.talentId && !isBonusDraft} onClick={() => send({ type: "choose_talent", talentId: id })}><span>天赋 0{i + 1}</span><strong>{t.name}</strong><p>{t.description}</p><i>{chosen ? <Check size={19} /> : <Sparkles size={18} />}</i><b>{chosen ? "已选定" : "点此选择"}</b></button>; })}</div></div>}
-    {room.phase === "playing" && <div className="action-dock"><div className={`turn-readout ${canAct ? "your-turn" : ""}`}><span className="eyebrow"><Crosshair size={15} />{room.talentDraftPlayerId ? "额外天赋选择中" : canAct ? "轮到你行动" : current ? `${current.name} 行动中` : "等待同步"}</span><strong>{left}<small>秒</small></strong><span className="ammo-readout"><b className="live-count">实弹 {self?.liveRemaining ?? 0}</b><b className="blank-count">空弹 {self?.blankRemaining ?? 0}</b>{self?.nextBullet !== null && self?.nextBullet !== undefined && <b className={self.nextBullet ? "live-count" : "blank-count"}>下发 {self.nextBullet ? "实弹" : "空弹"}</b>}</span>{!!self?.activeEffects.length && <div className="active-effects" aria-label="当前生效的天赋和道具"><small>当前效果</small><div>{self.activeEffects.map(effect => <span key={effect.id} className={`effect-chip is-${effect.category}`} title={effect.description}><i>{effect.source === "talent" ? "天赋" : "道具"}</i><b>{effect.name}</b></span>)}</div></div>}</div><div className="item-area"><div className="item-heading"><b>随身道具</b><span>本轮已用 <strong>{self?.paidItemUses ?? 0}/{self?.itemLimit ?? 2}</strong>{self?.freeItemAvailable && <em>+1 次免费</em>}</span></div><div className="item-strip">{self?.items.map((id, i) => { const item = ITEMS.find(x => x.id === id)!; return <button key={`${id}-${i}`} className={`item-button ${jammer && id === "jammer" ? "is-arming" : ""}`} disabled={!canUseItem} onClick={() => { if (id === "jammer") { setJammer(value => !value); setAim(""); } else send({ type: "use_item", itemId: id }); }} title={item.description}><span>{item.mark}</span><small>{item.name}</small><i>{jammer && id === "jammer" ? "已激活" : item.description}</i></button>; })}{self?.items.length === 0 && <p className="empty-items">暂无道具</p>}</div></div><div className="action-area"><div className={`target-guide ${jammer ? "is-arming" : selected ? "has-target" : ""}`}>{jammer ? "干扰火花已激活：点选一位对手" : room.talentDraftPlayerId ? "等待额外天赋选择完成" : selected ? `目标锁定：${selected.name}` : canAct ? "点选目标开枪，或重新装弹" : spectator ? "观战中 · 行动同步显示" : "等待当前夜客完成行动"}</div><div className="action-buttons"><button disabled={!canAct || jammer} className="fire-button" onClick={() => action("fire")}><Crosshair size={18} />{selected ? `向 ${selected.name} 开火` : "选择目标开火"}</button><button disabled={!canAct} onClick={() => action("reload")} title="消耗剩余弹药，重新装入三发实弹和三发空弹"><RotateCw size={17} />重新装弹</button></div></div></div>}
+    {room.phase === "playing" && <div className="action-dock">
+      <div className={`turn-readout ${canAct ? "your-turn" : ""}`}>
+        <span className="eyebrow"><Crosshair size={15} />{room.talentDraftPlayerId ? "额外天赋选择中" : canAct ? "轮到你行动" : current ? `${current.name} 行动中` : "等待同步"}</span>
+        <strong>{left}<small>秒</small></strong>
+        <span className="ammo-readout"><b className="live-count">实弹 {self?.liveRemaining ?? 0}</b><b className="blank-count">空弹 {self?.blankRemaining ?? 0}</b>{self?.nextBullet !== null && self?.nextBullet !== undefined && <b className={self.nextBullet ? "live-count" : "blank-count"}>下发 {self.nextBullet ? "实弹" : "空弹"}</b>}</span>
+        {!!self?.activeEffects.length && <div className="active-effects" aria-label="当前生效的天赋和道具"><small>当前效果</small><div>{self.activeEffects.map(effect => <span key={effect.id} className={`effect-chip is-${effect.category}`} title={effect.description}><i>{effect.source === "talent" ? "天赋" : "道具"}</i><b>{effect.name}</b></span>)}</div></div>}
+      </div>
+      <div className="item-area">
+        <div className="item-heading"><b>随身道具</b><span>本轮用量 <strong>{self?.usedItemsThisRound ?? 0}/{self?.itemLimit ?? 1}</strong>{self?.freeItemAvailable && <em>含免费次数</em>}</span></div>
+        <div className="item-strip">{self?.items.map((id, i) => {
+          const item = ITEMS.find(x => x.id === id)!;
+          const needsTarget = ["jammer", "mark", "swindle", "snapshot"].includes(id);
+          return <button key={`${id}-${i}`} className={`item-button ${targetItem === id ? "is-arming" : ""}`} disabled={!canUseItem} onClick={() => {
+            if (needsTarget) {
+              setTargetItem(value => value === id ? "" : id);
+              setAim("");
+            } else send({ type: "use_item", itemId: id });
+          }} title={item.description}><span>{item.mark}</span><small>{item.name}</small><i>{targetItem === id ? "已激活：点选目标" : item.description}</i></button>;
+        })}{self?.items.length === 0 && <p className="empty-items">暂无道具</p>}</div>
+      </div>
+      <div className="action-area">
+        <div className={`target-guide ${targetItem ? "is-arming" : selected ? "has-target" : ""}`}>{targetItem ? `${targetItemName}已激活：点选一位对手` : room.talentDraftPlayerId ? "等待额外天赋选择完成" : selected ? `目标锁定：${selected.name}` : canAct ? "点选目标开枪，或重新装弹" : spectator ? "观战中 · 行动同步显示" : "等待当前夜客完成行动"}</div>
+        <div className="action-buttons"><button disabled={!canAct || !!targetItem} className="fire-button" onClick={() => action("fire")}><Crosshair size={18} />{selected ? `向 ${selected.name} 开火` : "选择目标开火"}</button><button disabled={!canAct || !!targetItem} onClick={() => action("reload")} title="消耗剩余弹药，重新装入三发实弹和三发空弹"><RotateCw size={17} />重新装弹</button></div>
+      </div>
+    </div>}
     {room.phase === "ended" && <div className="ended-dock"><Sparkles size={18} /><b>最后一位夜客是 {room.players.find(p => p.id === room.winnerId)?.name ?? "无人"}</b><button onClick={() => send({ type: "start" })}><RotateCw size={15} />再来一局</button></div>}</section>}
     {toast && <div className={`toast ${toast.kind}`} role={toast.kind === "error" ? "alert" : "status"} aria-live={toast.kind === "error" ? "assertive" : "polite"}>
       {toast.kind === "error" ? <X size={14} /> : <Check size={14} />}
